@@ -103,6 +103,27 @@ def best(title, composer=None, button=None, diff=None, min_score=0.75, min_gap=0
     return r[0]
 
 
+def by_composer(composer, button=None, diff=None):
+    """제목을 못 읽었을 때(예: 일본어 OCR이 없는 PC에서 '脳天直撃'이 엉뚱한 한자로 읽힘) 작곡가만으로 찾기.
+    작곡가 글자가 한 곡과 거의 같고 다른 곡과는 확실히 다를 때만 (곡 dict, 점수), 아니면 None"""
+    qc = norm(composer) if composer else ""
+    if len(qc) < 6:
+        return None
+    res = []
+    for s in load():
+        if button and s["p"]:
+            pb = s["p"].get(button)
+            if not pb or (diff and diff not in pb):
+                continue
+        res.append((s, _score(qc, s["nc"])))
+    res.sort(key=lambda x: -x[1])
+    if not res or res[0][1] < 0.85:
+        return None
+    if len(res) > 1 and res[0][1] - res[1][1] < 0.15:
+        return None
+    return res[0]
+
+
 def pattern_info(song, button, diff):
     """(레벨, 층 이름, 태그 목록) — 없으면 None"""
     try:

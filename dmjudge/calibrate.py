@@ -1,5 +1,5 @@
 """플레이 영역 / 판정선 지정 도구 + 실시간 인식 미리보기 (OpenCV 창).
-OpenCV 창은 한글이 깨질 수 있어 화면 안내는 영어로 표시한다.
+OpenCV 창 제목은 한글이 깨지므로 제목은 짧은 영어로 두고, 안내는 한글을 그림으로 그려 화면 위에 붙인다 (v0.6.2).
 """
 from __future__ import annotations
 
@@ -26,6 +26,42 @@ def _destroy(win):
         pass
     for _ in range(5):
         cv2.waitKey(1)
+
+def _banner(lines, width, px=17):
+    """한글 안내 줄들을 그린 띠 (BGR). 인디케이터와 같은 글꼴 (맑은 고딕, PIL 없으면 OpenCV 글꼴)"""
+    from .ind_render import text_mask
+    masks = [text_mask(t, px, False) for t in lines]
+    lh = max([m.shape[0] for m in masks] + [px]) + 6
+    h = lh * len(lines) + 8
+    out = np.full((h, max(1, width), 3), (40, 30, 24), np.uint8)
+    for i, m in enumerate(masks):
+        y0, x0 = 5 + i * lh, 8
+        mh, mw = m.shape[0], min(m.shape[1], width - x0)
+        if mw <= 0:
+            continue
+        a = m[:mh, :mw, None]
+        reg = out[y0:y0 + mh, x0:x0 + mw].astype(np.float32)
+        col = np.array((120, 230, 255) if i == 0 else (235, 235, 235), np.float32)
+        out[y0:y0 + mh, x0:x0 + mw] = (reg * (1 - a) + col * a).astype(np.uint8)
+    return out
+
+
+def _with_banner(img, lines):
+    """이미지 위에 안내 띠를 붙임. 반환: (붙인 이미지, 띠 높이)"""
+    try:
+        b = _banner(lines, img.shape[1])
+    except Exception:
+        return img, 0
+    return np.concatenate([b, img], 0), b.shape[0]
+
+
+CAL_TIPS1 = ["① 플레이 영역을 마우스로 드래그하세요",
+             "가로: 1번 레인 왼쪽 끝 ~ 마지막 레인 오른쪽 끝  ·  세로: 노트가 내려오는 맨 위 ~ 판정선",
+             "게임은 노트가 없는 화면(곡 고르기·일시정지 등)을 띄워 두세요  ·  Enter = 확인,  C = 취소"]
+CAL_TIPS2 = ["② 선 맞추기  ·  Enter = 저장,  Esc 또는 창 닫기 = 취소",
+             "빨간 선 = 판정선 정중앙: W 위로 / S 아래로 (Shift = 5배),  A = 자동 찾기 (노란 판정선만)",
+             "보라 선 = 추적 한계선 (판정 이펙트에 가려 노트를 더 못 따라가는 곳): E 위로 / D 아래로"]
+
 
 def _fit(img, max_w=1500, max_h=850):
     h, w = img.shape[:2]
@@ -64,18 +100,24 @@ def run_calibration(cfg, grab_fn):
         return None
     s = _fit(img)
     view = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-    win = "dmjudge - drag playfield (lane 1 left edge ~ last lane right edge, top ~ judge line), ENTER=ok, C=cancel"
+    view, bh = _with_banner(view, CAL_TIPS1)
+    win = "dmjudge - area 1/2"
     cv2.namedWindow(win, cv2.WINDOW_AUTOSIZE)
     r = cv2.selectROI(win, view, showCrosshair=False, fromCenter=False)
     _destroy(win)
     if r is None or r[2] < 20 or r[3] < 50:
         return None
-    x0, top, w, h = [v / s for v in r]
+    rx, ry, rw, rh = r
+    if ry < bh:                       # 안내 띠 위에서부터 끌었으면 화면 시작까지 잘라냄
+        rh, ry = rh - (bh - ry), bh
+    if rh < 50:
+        return None
+    x0, top, w, h = [v / s for v in (rx, ry - bh, rw, rh)]
     x1, bottom = x0 + w, top + h
     jy = auto_judge_line(img, x0, x1, top, bottom) or bottom
     occ = jy - (jy - top) * 0.17
 
-    win2 = "dmjudge - W/S: judge line, E/D: tracking limit (Shift = x5), A: auto, ENTER: save, ESC: cancel"
+    win2 = "dmjudge - area 2/2"
     shown2 = False
     cv2.namedWindow(win2, cv2.WINDOW_AUTOSIZE)
     result = None
@@ -106,8 +148,9 @@ def run_calibration(cfg, grab_fn):
             zz = np.zeros((disp.shape[0], z.shape[1] + 10, 3), np.uint8)
             zz[:min(z.shape[0], zz.shape[0]), 10:] = z[:zz.shape[0]]
             disp = np.concatenate([disp, zz], 1)
-        txt = "judge line y=%.1f  tracking limit y=%.1f  (red = judge line center, magenta = limit)" % (jy, occ)
+        txt = "judge y=%.1f  limit y=%.1f" % (jy, occ)
         cv2.putText(disp, txt, (8, disp.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+        disp, _ = _with_banner(disp, CAL_TIPS2)
         if shown2 and _closed(win2):        # X로 닫음 = 취소
             break
         cv2.imshow(win2, disp)
@@ -142,15 +185,16 @@ def run_preview(cfg, seconds=600):
     """실시간 인식 미리보기: 초록=레인 노트, 주황=트리거, 하늘=사이드, 빨강선=판정선 정중앙"""
     import dxcam
     from .capture import _region_and_geom, colors_of
-    from .tracker import NoteTracker, LaneCounter
+    from .tracker import NoteTracker
 
     region, geom = _region_and_geom(cfg)
     cam = dxcam.create(output_idx=int(cfg.get("monitor", 0)), output_color="BGR")
-    mode = cfg.get("mode", "auto")
-    lanes = 6 if mode == "auto" else int(cfg["modes"][mode]["lanes"])
+    mode = cfg.get("mode")
+    lanes = int(cfg["modes"][mode]["lanes"]) if mode in cfg.get("modes", {}) else 6
     tr = NoteTracker(geom, colors_of(cfg), lanes=lanes)
-    lc = LaneCounter(geom, colors_of(cfg))
-    win = "dmjudge preview - ESC / Q / X to close"
+    win = "dmjudge preview"
+    tips = ["미리보기  ·  Esc / Q / 창 닫기 = 끝",
+            "초록 테두리 = 레인 노트 인식, 주황 = 트리거, 하늘 = 사이드, 빨간 칸 = 판정선 도달 (회색 = 덜 확실)"]
     cv2.namedWindow(win, cv2.WINDOW_AUTOSIZE)
     t_end = time.time() + seconds
     flashes = []
@@ -164,11 +208,6 @@ def run_preview(cfg, seconds=600):
             continue
         t = time.perf_counter() * 1000
         k += 1
-        if k % 2 == 0:
-            lc.feed(f)
-        g = lc.guess(400)
-        if mode == "auto" and g and g != tr.nl:
-            tr = NoteTracker(geom, colors_of(cfg), lanes=g)
         blobs = tr.detect(f)
         for ch, ta, conf, lg in tr.update(f, t):
             flashes.append((t, ch, conf))
@@ -200,6 +239,7 @@ def run_preview(cfg, seconds=600):
         cv2.putText(d, info, (5, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
         if k > 1 and _closed(win):          # X로 닫음
             break
+        d, _ = _with_banner(d, tips)
         cv2.imshow(win, d)
         if cv2.waitKey(1) in (27, ord("q")):
             break

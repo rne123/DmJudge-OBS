@@ -2,10 +2,10 @@
 
 dxcam(Desktop Duplication)으로 플레이 영역만 캡처한다.
 주사율은 따로 설정하지 않는다: 새 프레임이 나올 때마다 시각을 찍으므로 60/144/240Hz 모두 자동.
-메시지: ("arr", lanes, ch, t_ms, conf, is_long), ("lanes", n, t), ("seg", t),
-        ("cap", fps, speed, head_h, proc_ms_p95, 건너뛴 프레임 수, 캡처 스레드 사용), ("error", msg),
+메시지: ("arr", lanes, ch, t_ms, conf, is_long), ("garr", ...) — '곡 끝' 상태라 버린 도달,
+        ("cap", fps, speed, head_h, proc_ms_p95, 건너뛴 프레임 수), ("error", msg),
         ("result", [MAX 100%, 90%, ..., 1%, BREAK], t) — 곡이 끝나고 결과 화면 숫자를 읽었을 때,
-        ("songend", t) / ("songstart", t) — 기어의 판정선이 사라짐 / 다시 보임
+        ("songend", t) / ("songstart", t, 근거) — 기어의 판정선이 사라짐 / 곡이 다시 시작됨
 """
 from __future__ import annotations
 
@@ -18,14 +18,67 @@ def capture_process_main(q, stop_evt, cfg, cmd_q=None):
         import ctypes
         # 보통보다 높음(게임을 방해하지 않을 정도)
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x8000)
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)   # 본체와 같게 (GDI 전체 화면 캡처가 실제 해상도로)
+        except Exception:
+            pass
         ctypes.windll.winmm.timeBeginPeriod(1)
     except Exception:
         pass
+    from .power import no_throttle
+    no_throttle()
     try:
         _run(q, stop_evt, cfg, cmd_q)
     except Exception as e:  # pragma: no cover
         import traceback
         q.put(("error", "캡처 오류: %r\n%s" % (e, traceback.format_exc())))
+
+
+def gdi_grab_screen():
+    """주 모니터 전체를 GDI(BitBlt)로 한 장 (BGR numpy). 화면이 멈춰 있어 dxcam이 '새 화면 없음'만 줄 때 결과 화면을 읽으려고.
+    (분석기 창을 화면 캡처에서 빼 두면 여기에도 안 찍힘)"""
+    import ctypes
+    import numpy as np
+    u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
+    vp = ctypes.c_void_p                     # 64비트에서 핸들이 잘리지 않게
+    u32.GetDC.restype = vp
+    u32.GetDC.argtypes = [vp]
+    u32.ReleaseDC.argtypes = [vp, vp]
+    g32.CreateCompatibleDC.restype = vp
+    g32.CreateCompatibleDC.argtypes = [vp]
+    g32.CreateCompatibleBitmap.restype = vp
+    g32.CreateCompatibleBitmap.argtypes = [vp, ctypes.c_int, ctypes.c_int]
+    g32.SelectObject.restype = vp
+    g32.SelectObject.argtypes = [vp, vp]
+    g32.BitBlt.argtypes = [vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int,
+                           ctypes.c_int, ctypes.c_uint32]
+    g32.GetDIBits.argtypes = [vp, vp, ctypes.c_uint, ctypes.c_uint, vp, vp, ctypes.c_uint]
+    g32.DeleteObject.argtypes = [vp]
+    g32.DeleteDC.argtypes = [vp]
+    w, h = u32.GetSystemMetrics(0), u32.GetSystemMetrics(1)
+    sdc = u32.GetDC(0)
+    mdc = g32.CreateCompatibleDC(sdc)
+    bmp = g32.CreateCompatibleBitmap(sdc, w, h)
+    old = g32.SelectObject(mdc, bmp)
+    try:
+        g32.BitBlt(mdc, 0, 0, w, h, sdc, 0, 0, 0x00CC0020 | 0x40000000)     # SRCCOPY | CAPTUREBLT
+
+        class BIH(ctypes.Structure):
+            _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
+                        ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16),
+                        ("biCompression", ctypes.c_uint32), ("biSizeImage", ctypes.c_uint32),
+                        ("biXPelsPerMeter", ctypes.c_int32), ("biYPelsPerMeter", ctypes.c_int32),
+                        ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32)]
+        bi = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = np.empty((h, w, 4), dtype=np.uint8)
+        if not g32.GetDIBits(mdc, bmp, 0, h, buf.ctypes.data_as(ctypes.c_void_p), ctypes.cast(ctypes.byref(bi), vp), 0):
+            return None
+        return np.ascontiguousarray(buf[:, :, :3])
+    finally:
+        g32.SelectObject(mdc, old)
+        g32.DeleteObject(bmp)
+        g32.DeleteDC(mdc)
+        u32.ReleaseDC(0, sdc)
 
 
 class Grabber:
@@ -48,6 +101,10 @@ class Grabber:
         self.full_fn = None        # 결과 화면 확인용 전체 화면 캡처 (요청이 있을 때만 한 장)
         self.full_req = False
         self.full = None
+        self.full_fb = None        # 화면이 멈춰 dxcam이 새 화면을 안 줄 때 쓰는 GDI 캡처 (주 모니터만)
+        self.full_req_t = None
+        self.hb = time.perf_counter()     # 캡처 스레드가 살아 있는지 (멈추면 본체가 캡처를 다시 시작)
+        self.stage = ""
         self.th = threading.Thread(target=self._loop, daemon=True)
 
     def start(self):
@@ -61,17 +118,33 @@ class Grabber:
             pass
         prev_empty = None                       # 직전에 '새 프레임 없음'을 확인하기 시작한 시각
         while not self.stop:
+            self.hb = time.perf_counter()
             if self.full_req and self.full_fn is not None:
+                now_ = time.perf_counter()
+                if self.full_req_t is None:
+                    self.full_req_t = now_
                 try:
+                    self.stage = "full"
                     ff = self.full_fn()
                 except Exception:
                     ff = None
+                if ff is None and self.full_fb is not None and now_ - self.full_req_t > 0.25:
+                    # 0.25초 동안 화면이 안 바뀜(멈춘 결과 화면) → GDI로 한 장
+                    try:
+                        self.stage = "gdi"
+                        ff = self.full_fb()
+                    except Exception:
+                        ff = None
+                    if ff is None:
+                        self.full_fb = None          # 안 되는 환경이면 다시 시도하지 않음
                 if ff is not None:
                     self.full = ff.copy()
                     self.full_req = False
+                    self.full_req_t = None
                     continue
             t0 = time.perf_counter()
             try:
+                self.stage = "grab"
                 f = self.grab_fn()
             except Exception as e:              # pragma: no cover
                 self.err = e
@@ -222,51 +295,73 @@ class FrameDump:
 
 def _run(q, stop_evt, cfg, cmd_q=None):
     import dxcam
-    from .tracker import NoteTracker, LaneCounter, FastSlowText, JudgeLineWatch
+    from .tracker import NoteTracker, FastSlowText, JudgeLineWatch, LaneCounter
 
     region, geom = _region_and_geom(cfg)
     cam = dxcam.create(output_idx=int(cfg.get("monitor", 0)), output_color="BGR")
     if cam is None:
         q.put(("error", "화면 캡처 장치를 만들 수 없어요 (모니터 번호 확인)"))
         return
-    mode = cfg.get("mode", "auto")
-    if mode == "auto":
-        lane_set = [4, 5, 6]          # 판별 전까지 세 가지를 동시에 분석
-    else:
-        lane_set = [int(cfg["modes"][mode]["lanes"])]
+    mode = cfg.get("mode")
+    nl = int(cfg["modes"][mode]["lanes"]) if mode in cfg.get("modes", {}) else 6
+    # 자동 판별 (v0.6.2): 곡이 시작될 때만 4·5·6레인을 같이 분석하다가 노트 폭으로 레인 수가 정해지면 하나만 남김.
+    # 부하는 곡 초반 몇 초 + 곡과 곡 사이뿐. 20초 안에 못 정하면 고른 모드로.
+    auto = bool(cfg.get("auto_mode"))
+
     def make_all():
-        return {n: NoteTracker(geom, colors_of(cfg), lanes=n) for n in lane_set}
-    trackers = make_all()
-    counter = LaneCounter(geom, colors_of(cfg)) if mode == "auto" else None
+        return {n_: NoteTracker(geom, colors_of(cfg), lanes=n_) for n_ in (4, 5, 6)}
+    trackers = make_all() if auto else {nl: NoteTracker(geom, colors_of(cfg), lanes=nl)}   # 고른 모드 하나만 분석
+    counter = LaneCounter(geom, colors_of(cfg)) if auto else None
+    det = {"on": auto, "t0": None, "k": 0}
+    cur_n = [nl]
     bias = float(cfg.get("capture_bias_ms", 0.0))
     fstext = FastSlowText(geom, cfg.get("fs_text"))       # 게임 FAST/SLOW 글자 (보정 추천용)
     jwatch = JudgeLineWatch(geom)                          # 판정선이 사라지면 곡 끝
-    dumper = None
-    if cfg.get("frame_dump", True) and cmd_q is not None:
+    # 진단용 화면 저장은 [설정]의 '진단용 화면 저장'을 켰을 때만 (v0.6.2: 기본 꺼짐).
+    # 꺼져 있으면 화면을 모아 두지도 않음 → 프레임마다 복사·압축 저장 부담 없음
+    def make_dumper(n_files=40):
         try:
             from .config import app_dir
             import os
-            dumper = FrameDump(geom, os.path.join(app_dir(), "dumps"),
-                               max_files=40 if cfg.get("diag_8b") else 15)
+            return FrameDump(geom, os.path.join(app_dir(), "dumps"), max_files=n_files)
         except Exception:
-            dumper = None
+            return None
+    dumper = make_dumper() if (cfg.get("diag_8b") and cmd_q is not None) else None
     q.put(("info", "캡처 시작: 영역 %s" % (region,)))
 
-    n, t_rep, k = 0, time.perf_counter(), 0
+    n, t_rep = 0, time.perf_counter()
     proc = []
     last_arr = None
-    guessed = None
-    threaded = True                          # 캡처는 늘 별도 스레드 (예전 방식은 v0.4.6에서 없앰)
     import sys
     sys.setswitchinterval(0.0005)            # 분석 중에도 캡처 스레드가 바로 깨어나게
     grabber = Grabber(lambda: cam.grab(region=region))
     grabber.full_fn = lambda: cam.grab()
+    if int(cfg.get("monitor", 0) or 0) == 0 and sys.platform == "win32":
+        grabber.full_fb = gdi_grab_screen
     grabber.start()
     seq, skipped = 0, 0
     last_fs_t = -1e9
     # 곡 끝 → 결과 화면 숫자 읽기: 노트(확실한 도달)가 100개 넘게 나온 뒤 1.5초 넘게 끊기면 0.4초마다 전체 화면 확인
     from .result_ocr import read as read_result, read_mission, read_ladder, read_judge_badge
-    rs = {"n": 0, "last": None, "next": 0.0, "prev": None, "jtry": 0, "jwait": False}
+    rs = {"n": 0, "last": None, "next": 0.0, "prev": None, "jtry": 0, "jwait": False, "cover": None, "peek": None,
+          "needpeek": False, "grab_peeked": False, "npeek": 0, "m100": None,
+          "xsent": False, "xok": None, "xt": 0.0}
+
+    # 분석기 창이 결과 화면 숫자 자리를 가리는지 (1080p 기준 칸): 일반 결과 = 왼쪽 JUDGEMENT DETAILS,
+    # 미션 결과 = 오른쪽 원 둘레의 MAX 100% · MAX 1~90% · BREAK. 가리면 읽는 동안만 분석기 창을 화면 캡처에서 빼 달라고
+    # 본체에 부탁 (rexcl, v0.6.2). 그게 안 되는 윈도우면 '창이 가려서 못 읽어요' 안내만 (rhid)
+    PEEK_MAX = 0            # 창을 투명하게 했다 찍는 방식은 끔 (깜빡임이 거슬림)
+    NUM_AREAS = ((60, 260, 450, 660), (1050, 290, 1830, 540))
+
+    def cover_areas():
+        """(일반 결과 숫자를 가림, 미션 결과 숫자를 가림)"""
+        c = rs["cover"]
+        if not c:
+            return False, False
+        x, y, w, h, sw, sh = c
+        k = 1920.0 / max(1.0, float(sw))
+        x0, y0, x1, y1 = x * k, y * k, (x + w) * k, (y + h) * k
+        return tuple(bool(x0 < a1 and a0 < x1 and y0 < b1 and b0 < y1) for a0, b0, a1, b1 in NUM_AREAS)
     # 래더·버서스: 곡 첫 노트 때 전체 화면 한 장으로 'HARD JUDGEMENT' 띠 확인 (곡마다 최대 3번, 프레임 1장만 씀)
     J_AT = (1, 40, 120)
 
@@ -294,6 +389,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     rec = {"on": bool(cfg.get("record_save", False))}
 
     def drain_cmds():
+        nonlocal dumper
         if cmd_q is None:
             return
         try:
@@ -304,32 +400,88 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                         dumper.request(cmd[1], 350.0, 80.0, cmd[2])
                     else:
                         dumper.request(cmd[1])
-                elif cmd[0] == "dumpmax" and dumper is not None:
-                    dumper.left = max(dumper.left, int(cmd[1]))
+                elif cmd[0] == "dumpmax":
+                    if dumper is None:
+                        dumper = make_dumper(int(cmd[1]))
+                    elif dumper is not None:
+                        dumper.left = max(dumper.left, int(cmd[1]))
+                elif cmd[0] == "dumpoff":
+                    dumper = None
                 elif cmd[0] == "recsave":
                     rec["on"] = bool(cmd[1])
+                elif cmd[0] == "rcover":
+                    rs["cover"] = cmd[1]
+                elif cmd[0] == "rexcl_ok":         # 본체: 분석기 창을 화면 캡처에서 뺐음(True) / 못 뺌(False, 옛 윈도우)
+                    rs["xok"], rs["xt"] = bool(cmd[1]), time.perf_counter() * 1000.0
+                elif cmd[0] == "reopen":
+                    # 버려진 도달이 키 입력과 맞음(본체 판단) → 곡이 시작된 것: 다시 받는다
+                    if jwatch.reopen():
+                        q.put(("songstart", cmd[1] if len(cmd) > 1 else 0.0, "keys"))
+                        rs["jtry"], rs["jwait"] = 0, False
         except Exception:
             pass
+
+    def excl_off():
+        if rs["xsent"]:
+            q.put(("rexcl", False))
+        rs["xsent"], rs["xok"] = False, None
 
     def check_result():
         now = time.perf_counter() * 1000.0
         if rs["n"] < 100 or rs["last"] is None or now - rs["last"] < 1500.0:
+            if rs["xsent"]:
+                excl_off()
             return
         if now - rs["last"] > 120000.0:          # 2분 넘게 결과 화면을 못 찾으면 포기
+            q.put(("rfail", now, rs["n"]))      # 본체가 '결과 화면을 못 읽었어요' 안내 (v0.6.2)
             rs["n"], rs["jtry"] = 0, 0
+            rs["needpeek"], rs["npeek"], rs["m100"] = False, 0, None
+            excl_off()
             return
         full = None
         if grabber.full is not None:
             full, grabber.full = grabber.full, None
-        elif now >= rs["next"] and not grabber.full_req:
-            grabber.full_req = True
-            rs["next"] = now + 400.0
+        cn, cm = cover_areas()
+        if (cn or cm) and not rs["xsent"]:
+            # 분석기 창이 결과 숫자 자리를 가림 → 결과 화면을 읽는 동안만 분석기 창을 화면 캡처에서 빼 달라고 함
+            # (눈에 보이는 창은 그대로, 깜빡임 없음. 캡처에는 창 밑의 게임 화면이 찍힘)
+            q.put(("rexcl", True))
+            rs["xsent"], rs["xok"], rs["xt"] = True, None, now
+        if rs["xok"] and now - rs["xt"] > 250.0:
+            cn = cm = False                       # 창이 캡처에 안 찍힘 = 안 가림
+        elif (cn or cm) and rs["xok"] is None and now - rs["xt"] < 3000.0:
+            return                                # 본체 답을 기다리는 중 (가린 그림을 읽지 않게)
+        if full is None and now >= rs["next"] and not grabber.full_req:
+            if (cn or cm) and rs["needpeek"] and PEEK_MAX > 0:
+                # 결과 화면인데 숫자가 가려짐 → 본체에 '창을 잠깐 투명하게' 부탁하고 0.3초 뒤에 찍는다.
+                # 한 곡에 최대 PEEK_MAX번만 (못 읽어도 계속 깜빡이지 않게)
+                if rs["peek"] is None:
+                    if rs["npeek"] >= PEEK_MAX:
+                        rs["needpeek"] = False
+                        rs["next"] = now + 400.0
+                        return
+                    q.put(("rpeek", now))
+                    rs["peek"] = now
+                    rs["npeek"] += 1
+                    return
+                if now - rs["peek"] < 300.0:
+                    return
+                rs["peek"] = None
+                grabber.full_req, rs["grab_peeked"] = True, True
+                rs["next"] = now + 1500.0
+            else:
+                grabber.full_req, rs["grab_peeked"] = True, False
+                rs["next"] = now + 400.0
         if full is None:
             return
+        peeked = rs["grab_peeked"]
         kind = "result"
+        vals = None
         try:
-            vals = read_result(full)
-            if vals is None:
+            # 분석기 창이 가린 칸은 창을 투명하게 하고 찍은 사진에서만 읽는다 (창 글자를 숫자로 잘못 읽지 않게)
+            if peeked or not cn:
+                vals = read_result(full)
+            if vals is None and (peeked or not cm):
                 vals = read_mission(full)          # 미션 모드 결과 화면 (MAX 100% / 1~90% / BREAK만)
             if vals is None:
                 lv = read_ladder(full)             # 래더 대기 화면 (라운드 점수만)
@@ -339,17 +491,44 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             vals = None
         if vals is None:
             rs["prev"] = None
+            if cm and not peeked and not rs["needpeek"] and rs["xok"] is not True:
+                # 미션 결과 화면인지: 창에 안 가린 왼쪽 MAX 100% 숫자(노란 글자)가 두 번 연속 같은 값으로 읽히면
+                # (숫자가 올라가는 애니메이션이 끝남) 그때 한 번만 창을 투명하게 해서 나머지 숫자를 읽는다
+                try:
+                    from .result_ocr import MISSION_BOX, _read_box, to_1080
+                    m100 = _read_box(to_1080(full), MISSION_BOX[0])
+                except Exception:
+                    m100 = None
+                if m100 and m100 == rs["m100"]:
+                    rs["needpeek"] = True
+                    if PEEK_MAX <= 0:
+                        q.put(("rhid", now))           # 본체가 '분석기 창이 미션 결과 숫자를 가려요' 안내
+                rs["m100"] = m100
             return
+        if peeked and kind == "result" and len(vals) == 3 and rs["m100"] and vals[0] == rs["m100"]:
+            rs["prev"] = vals                    # 미션: 안 가린 숫자가 이미 멈춰 있었으니 한 번 읽은 걸로 확정
         if vals == rs["prev"]:                  # 숫자가 올라가는 애니메이션이 끝나 두 번 연속 같을 때 확정
             q.put((kind, vals, now, full if rec["on"] else None))
             rs["n"], rs["prev"], rs["jtry"] = 0, None, 0
+            rs["needpeek"], rs["npeek"], rs["m100"] = False, 0, None
+            excl_off()
         else:
             rs["prev"] = vals
 
+    hb_sent = [0.0]
     while not stop_evt.is_set():
         check_result()
         check_judge()
         got_f = grabber.get(seq)
+        nowh = time.perf_counter()
+        if nowh - hb_sent[0] > 1.0:
+            hb_sent[0] = nowh
+            age = nowh - grabber.hb
+            q.put(("hb", round(age, 2), grabber.stage))
+            if age > 4.0:
+                # 캡처 스레드가 4초 넘게 멈춤 (캡처 장치가 응답 없음) → 본체가 캡처를 다시 시작하게 알리고 끝냄
+                q.put(("caphang", grabber.stage, round(age, 1)))
+                return
         if got_f is None:
             continue
         seq, frame, tf, sk = got_f
@@ -363,6 +542,10 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             evs = tr.update(frame, t)
             if gate:
                 n_gated = max(n_gated, sum(1 for e_ in evs if e_[2] >= 1))
+                # 버리는 확실한 도달도 본체에 알려 둔다: 그 레인 키 입력과 맞으면 곡 시작으로 보고 되살림
+                for (ch, ta, conf, is_long), nid in zip(evs, tr.last_ids):
+                    if conf >= 1:
+                        q.put(("garr", lanes, ch, ta, conf, bool(is_long), nid))
                 continue
             for (ch, ta, conf, is_long), nid in zip(evs, tr.last_ids):
                 q.put(("arr", lanes, ch, ta, conf, bool(is_long), nid))
@@ -370,6 +553,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                     got = True
                     rs["n"] += 1
                     rs["last"] = time.perf_counter() * 1000.0
+                    rs["needpeek"], rs["npeek"], rs["m100"] = False, 0, None
             if tr.vchanges:
                 for tv, v0, v1 in tr.vchanges:
                     q.put(("vchg", lanes, tv, v0, v1))
@@ -381,18 +565,42 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                 txt_ok = t - last_fs_t > 800.0
                 q.put(("pred", lanes, [(x[0], x[1], x[2], bool(x[3]),
                                         bool(x[4]) and txt_ok if len(x) > 4 else False) for x in pr]))
+        if got:
+            det["last"] = t
+        if det["on"] and not gate and det.get("last") is not None and t - det["last"] < 1500.0:
+            # 노트가 흐르는 동안만 (선곡·결과 화면 그림을 노트 폭으로 세지 않게). 매 프레임 넣고 10프레임마다 판단
+            if det["t0"] is None or t - det.get("prev", t) > 3000.0:
+                det["t0"] = t                                 # 노트가 3초 넘게 끊겼다 다시 나오면 시간 재기 새로
+            det["prev"] = t
+            det["k"] += 1
+            counter.feed(frame)
+            if det["k"] % 10 == 0:
+                g_ = counter.guess(min_samples=300)
+                if g_ is not None and g_ in trackers:
+                    q.put(("lanes", g_, t))
+                    cur_n[0] = g_
+                    trackers = {g_: trackers[g_]}
+                    det["on"] = False
+            if det["on"] and t - det["t0"] > 20000.0:          # 못 정함: 고른(지난) 모드 하나로
+                q.put(("lanes", None, t))
+                trackers = {cur_n[0]: trackers.get(cur_n[0]) or NoteTracker(geom, colors_of(cfg), lanes=cur_n[0])}
+                det["on"] = False
         try:
-            tr0_ = next(iter(trackers.values()))
+            tr0_ = trackers.get(cur_n[0]) or next(iter(trackers.values()))
             covered = jwatch.cover_from(getattr(tr0_, "last_blobs", ()), t)
             jev = jwatch.feed(frame, t, got, covered, n_gated)
         except Exception:
             jev = None
         if jev == "end":
             q.put(("songend", t))
+            if auto:                         # 다음 곡을 위해 세 가지 레인 수로 다시 (곡 사이·초반에만)
+                trackers = make_all()
+                counter.reset()
+                det.update(on=True, t0=None, k=0, last=None)
             if rs["n"] >= 100 and rs["last"] is not None:      # 결과 화면 확인을 바로 시작
                 rs["last"] = min(rs["last"], time.perf_counter() * 1000.0 - 1500.0)
         elif jev == "start":
-            q.put(("songstart", t))
+            q.put(("songstart", t, jwatch.start_kind))
             rs["jtry"], rs["jwait"] = 0, False
         for kind, te in fstext.feed(frame, t):
             q.put(("fstext", kind, te))
@@ -400,40 +608,20 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         if dumper is not None:
             dumper.feed(frame, t)
             drain_cmds()
+        elif gate:
+            drain_cmds()             # '곡 끝' 상태에서는 되살림 명령을 바로 받는다
         if got:
             last_arr = t
-        # 레인 수 판별은 실제로 노트가 흘러가는 동안만 (결과 화면·선곡 화면의 그림을 노트로 착각해
-        # 다음 곡 전체가 엉뚱한 모드로 분석되던 문제 방지)
-        if counter is not None and last_arr is not None and t - last_arr < 3000:
-            k += 1
-            if k % 2 == 0:
-                counter.feed(frame)
-            if k % 30 == 0:
-                g = counter.guess()
-                q.put(("lc", len(counter.samples), counter.last_scores))
-                if g is not None and g != guessed:
-                    guessed = g
-                    q.put(("lanes", g, t))
-                    if g in trackers:            # 판별되면 나머지 분석은 끈다 (처리 시간 절약)
-                        trackers = {g: trackers[g]}
-        if counter is not None:
-            # 노트가 4초 이상 없으면 곡이 끝난 것으로 보고 레인 판별을 새로 시작
-            if last_arr is not None and t - last_arr > 4000:
-                counter.reset()
-                guessed = None
-                last_arr = None
-                trackers = make_all()
-                q.put(("seg", t))
         n += 1
         now = time.perf_counter()
         proc.append((now - t0) * 1000.0)
         if now - t_rep >= 0.5:
             if dumper is None:
                 drain_cmds()
-            tr0 = trackers[guessed] if guessed in trackers else next(iter(trackers.values()))
+            tr0 = trackers.get(cur_n[0]) or next(iter(trackers.values()))
             fps = (n + skipped) / (now - t_rep)         # 화면 프레임 수 (분석이 건너뛴 것 포함)
             p95 = sorted(proc)[int(len(proc) * 0.95)] if proc else 0.0
-            q.put(("cap", fps, tr0.speed or 0.0, tr0.head_h, p95, skipped, threaded))
+            q.put(("cap", fps, tr0.speed or 0.0, tr0.head_h, p95, skipped))
             n, t_rep, proc, skipped = 0, now, [], 0
     grabber.stop = True
     grabber.th.join(timeout=1)

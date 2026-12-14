@@ -202,6 +202,8 @@ def key_process_main(q, stop_evt, focus_only=None, allow_pid=None):
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x80)
     except Exception:
         pass
+    from .power import no_throttle
+    no_throttle()
     try:
         run_key_logger(q, stop_evt, focus_only, allow_pid)
     except Exception as e:  # pragma: no cover

@@ -29,7 +29,10 @@ DEFAULTS = {
     "geometry": None,            # 보정 도구로 지정: x0, x1, top, occl_y, judge_y (화면 픽셀)
     "big_effects": False,        # 판정 이펙트가 큰 스킨: 추적 한계선을 영역 높이 30%까지 올림
     "colors": DEFAULT_COLORS,
-    "mode": "auto",              # auto(자동 판별) / 4B / 5B / 6B / 8B
+    "detail_view": False,        # 자세히 보기 (출력 타이밍·FAST/SLOW 범위·버튼별 영점·귀판정 측정) (v0.6.2)
+    "auto_mode": False,          # 4/5/6/8B 자동 판별 (곡 초반에만 판별, v0.6.2)
+    "preset_on": False,          # [기본] 설정 한 벌 / [프리셋 사용] 게임 모드마다 따로 (v0.6.1)
+    "mode": "4B",                # 4B / 5B / 6B / 8B (자동 판별은 v0.6.1에서 없앰: 고른 모드 하나만 분석)
     "modes": {                   # 모드별: 채널 → 키 목록(스캔코드, e = 확장키), 손 그룹
         "4B": {"lanes": 4,
                "keymap": {"L1": ["20"], "L2": ["21"], "L3": ["4B"], "L4": ["4C"],   # D F Num4 Num5
@@ -67,12 +70,12 @@ DEFAULTS = {
     "capture_bias_ms": 0.0,      # 캡처 지연 보정(고급)
     "chatter_ms": 25,
     "recent": 0,                 # 0 = 전체, N = 최근 N개만
-    "diag_8b": False,            # [8B 진단 저장]: 사이드 노트 때문에 노트를 잘못 본 순간의 기어 화면을 dumps 폴더에 저장
+    "diag_8b": False,            # [진단용 화면 저장]: 인디케이터가 잘못 본 것 같은 순간의 기어 화면을 dumps 폴더에 저장 (기본 꺼짐)
     "record_save": False,        # [기록 저장]: 곡이 끝나면 결과 화면 PNG + 그 곡 _raw.csv를 자동 저장
     "record_dir": "",            # 비우면 프로그램 폴더의 '기록' 폴더
     "measure": "eye",            # eye(눈판정) / ear(귀판정)
     "focus_only": True,          # 게임 창(제목에 DJMAX) 또는 분석기 창이 맨 앞일 때만 키 기록
-    "ui": {"alpha": 0.92, "geometry": ""},
+    "ui": {"alpha": 0.92, "geometry": ""},     # topmost 기본: 일반판 켜짐 / OBS판 꺼짐 (ui.py)
     "indicator": {               # 기어 위 EARLY/LATE 인디케이터
         "enabled": True,
         "y_frac": 0.45,          # 판정선에서 위로 플레이 영역 높이의 몇 % 지점
@@ -159,6 +162,26 @@ def load():
             data["calib_ms"] = 0.0
         data.pop("auto_zero", None)
     data.pop("fs_text", None)
+    # 예전 캡처 방식(v0.4.6에서 없앰)으로 쓰던 설정: 새 방식의 영점으로 옮기고 키는 지움
+    if data.get("capture_thread", True) is False:
+        v = (data.get("calib_by_capture") or {}).get("thread")
+        if v is not None:
+            data["calib_ms"] = data["calib_common"] = float(v)
+    data.pop("capture_thread", None)
+    data.pop("calib_by_capture", None)
+    # v0.6.1: 게임 모드 프리셋을 [기본] / [프리셋 사용]으로 나눔. 예전에 게임 모드를 바꿔 쓴 적이 있으면(프리셋이 2개 이상
+    # 저장됐거나 프리스타일이 아닌 모드를 고른 상태) 프리셋 사용으로 그대로 이어 가고, 아니면 기본
+    if data and "preset_on" not in data:
+        gp = data.get("gmode_presets") or {}
+        data["preset_on"] = bool(len(gp) >= 2 or (data.get("game_mode") or "프리스타일") != "프리스타일")
+    # v0.6.2: 간단히/자세히 보기. 원래 쓰던 사람은 지금처럼 다 보이게(자세히), 새로 설치하면 간단히
+    if data and "detail_view" not in data:
+        data["detail_view"] = True
+    # 예전 자동 판별 설정(mode = "auto")은 v0.6.2부터 auto_mode 켜기 + 지난 모드 4B로
+    if data.get("mode") == "auto":
+        data["auto_mode"] = True
+    if data.get("mode") not in MODES:
+        data["mode"] = "4B"
     if data.get("match_v", 1) < 2:
         # v0.3.22: 게임이 ±100ms 넘는 입력도 판정하는 것이 확인됨 → 짝짓기 범위 확대
         if float(data.get("match_window_ms", 100)) <= 100:

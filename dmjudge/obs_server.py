@@ -125,6 +125,13 @@ def _make_handler(hub):
                 pass
 
         def do_GET(self):
+            # 주소 이름이 이 PC(127.0.0.1/localhost)가 아니면 거절: 웹페이지가 DNS를 바꿔치기해서
+            # 이 서버를 읽어 가는 방법(DNS 리바인딩)을 막는다. OBS·브라우저는 늘 127.0.0.1로 들어온다.
+            port = self.server.server_address[1]
+            if (self.headers.get("Host") or "").strip().lower() not in (
+                    "127.0.0.1:%d" % port, "localhost:%d" % port):
+                self.send_error(403)
+                return
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
                 return self._send(PAGE, "text/html; charset=utf-8")
@@ -136,6 +143,9 @@ def _make_handler(hub):
                 return self._send(json.dumps({"rev": hub.rev}).encode(), "application/json")
             if path != "/events":
                 self.send_error(404)
+                return
+            if hub.clients >= 8:                  # 연결이 끝없이 쌓이지 않게 (OBS 장면 몇 개면 충분)
+                self.send_error(503)
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")

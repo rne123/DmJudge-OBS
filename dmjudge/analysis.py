@@ -285,7 +285,20 @@ def recommend(e: np.ndarray, win: float, bias: float = 0.0, lo=-120, hi=120):
     }
 
 
-def histogram(values, lo=-100, hi=100, step=4):
+def histogram(values, lo=-100, hi=100, step=4, win=None):
+    """오차 분포 막대. 기본 ±100ms. win(게임 100% 범위)을 주면, 50% 미만 판정(|오차| > 100% 범위의 3배)이
+    하나라도 있을 때만 가로축을 가장 먼 오차까지 넓힌다 (BREAK 경계에서 멈춤). 없으면 ±100 그대로."""
+    if win:
+        try:
+            a = np.abs(np.asarray(values, dtype=float))
+            w = float(win)
+            if len(a) and float(a.max()) > 3.0 * w:
+                far = min(float(a.max()), w * (1 + 0.4 * 11) + 10)      # BREAK 경계 + 조금
+                R = max(hi, int(np.ceil(far / 25.0)) * 25)
+                lo, hi = -R, R
+                step = 5                                                 # 25ms 단위라 딱 나눠짐
+        except Exception:
+            pass
     edges = np.arange(lo, hi + step, step)
     h, _ = np.histogram(np.clip(values, lo, hi - 1e-6), bins=edges)
     return edges, h
@@ -411,6 +424,42 @@ def _score_ll(e, ex, win, ks, sigma, phi):
     return np.interp(ks, kc, ll), np.interp(ks, kc, mus)
 
 
+def _erf_np(x):
+    """오차 함수 (numpy, Abramowitz-Stegun 7.1.26, 오차 1.5e-7). 예전 np.vectorize(math.erf)는 노트마다 파이썬 호출이라 느렸음"""
+    x = np.asarray(x, float)
+    s_ = np.sign(x)
+    a = np.abs(x)
+    t = 1.0 / (1.0 + 0.3275911 * a)
+    y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * np.exp(-a * a)
+    return s_ * y
+
+
+def _out_curves(e, ks, step, win, sigma, brk, phi):
+    """영점 K(ks)마다 '범위 밖 개수'의 기댓값 mu와 분산(노트 몫) — 히스토그램 x 확률 곡선의 상관을 FFT로.
+    예전 계산(노트마다 범위 근처면 오차 함수, 멀면 0/1)과 같은 값 (노트 위치를 0.05ms 칸으로 반올림하는 차이만)"""
+    if len(e) == 0:
+        z = np.zeros(len(ks))
+        return z, z
+    j0 = int(np.floor(e.min() / step)) - 1
+    idx = np.round(e / step).astype(np.int64) - j0
+    h = np.bincount(idx).astype(float)                   # h[j] = 위치 (j0 + j) * step 인 노트 수
+    nk, nh = len(ks), len(h)
+    # 확률 곡선을 d = (j0 + j) * step + ks[i] 자리마다: 칸 번호 m = i + j, d_m = j0*step + ks[0] + m*step
+    g = j0 * step + ks[0] + np.arange(nk + nh - 1) * step
+    ad = np.abs(g)
+    P = 1.0 - (phi((win - g) / sigma) - phi((-win - g) / sigma))
+    near = np.abs(ad - win) < 6 * sigma
+    P = np.where(near, P, np.where((ad > win) & (ad <= brk), 1.0, 0.0))   # 멀면 정확히 0/1 (예전과 같게)
+    Q = P * (1.0 - P)
+    n = 1
+    while n < nk + 2 * nh:
+        n *= 2
+    hr = np.fft.rfft(h[::-1], n)
+    mu = np.fft.irfft(np.fft.rfft(P, n) * hr, n)[nh - 1:nh - 1 + nk]
+    pv = np.fft.irfft(np.fft.rfft(Q, n) * hr, n)[nh - 1:nh - 1 + nk]
+    return np.clip(mu, 0.0, None), np.clip(pv, 0.0, None)
+
+
 def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=40.0, step=0.05, brk=1e9):
     """결과 화면 기반 영점 보정 추천.
     songs: [(e0 배열, 게임의 MAX 100% 아닌 개수(BREAK 제외))] — e0 = 화면 기준 오차 + 판정 타이밍 (보정 전).
@@ -439,10 +488,9 @@ def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=4
     if not songs:
         return None
     ks = np.arange(lo, hi + step / 2, step)
-    _erf = np.vectorize(erf, otypes=[float])     # 경계 근처 노트가 0개일 때도 동작 (v0.3.61 시작 시 오류)
 
     def phi(x):
-        return 0.5 * (1.0 + _erf(x / sqrt(2.0)))
+        return 0.5 * (1.0 + _erf_np(np.asarray(x, float) / sqrt(2.0)))
 
     LL = np.zeros(len(ks))
     curves = []
@@ -453,16 +501,11 @@ def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=4
             LL += ll_s
             curves.append(mu_s)
             continue
-        mu = np.empty(len(ks))
-        var = np.empty(len(ks))
-        # 범위 근처 노트만 계산 (멀리 있는 노트는 확률 0 또는 1)
-        for i, k in enumerate(ks):
-            d = e + k
-            near = np.abs(np.abs(d) - win) < 6 * sigma
-            far_out = (~near) & (np.abs(d) > win) & (np.abs(d) <= brk)
-            P = 1.0 - (phi((win - d[near]) / sigma) - phi((-win - d[near]) / sigma))
-            mu[i] = far_out.sum() + P.sum()
-            var[i] = (P * (1 - P)).sum() + 0.25 + OVER_A + (OVER_B * mu[i]) ** 2
+        # v0.6.2: 영점 후보(ks)마다 노트 전체를 다시 보던 반복(곡 끝 랙 2초+)을 없앰.
+        # 노트를 ks와 같은 간격(0.05ms) 히스토그램으로 묶으면 '영점 K일 때 범위 밖 개수 기댓값'은
+        # 히스토그램과 범위 밖 확률 곡선의 상관(correlation)이라 FFT 한 번으로 모든 K를 계산한다.
+        mu, pv = _out_curves(e, ks, step, win, sigma, brk, phi)
+        var = pv + 0.25 + OVER_A + (OVER_B * mu) ** 2
         LL += -0.5 * (n - mu) ** 2 / var - 0.5 * np.log(var)
         curves.append(mu)
     i = int(np.argmax(LL))

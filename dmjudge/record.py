@@ -245,6 +245,10 @@ def identify(g, button, ocr=ocr_windows):
         info.update(song=best[0], title=best[0]["name"], sure=True)
     elif cand is not None and cand[1] >= 0.5:
         info.update(song=cand[0], title=cand[0]["name"])
+    elif comp and songs.by_composer(comp, button, diff) is not None:
+        # 제목 글자가 어느 곡과도 안 맞는데(일본어·한자 제목) 작곡가가 한 곡과만 딱 맞으면 그 곡으로 (v0.6.2)
+        b = songs.by_composer(comp, button, diff)
+        info.update(song=b[0], title=b[0]["name"], sure=b[1] >= 0.95)
     elif titles:
         info["title"] = max(titles, key=len)
     return info

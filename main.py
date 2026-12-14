@@ -5,6 +5,22 @@ import sys
 import time
 
 
+def set_capture_exclude(root, on):
+    """분석기 창을 화면 캡처(dxcam·GDI·녹화)에서 빼거나(on) 되돌림. 윈도우 10 2004 이상만 됨. 반환: 성공 여부"""
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        try:
+            hwnd = int(root.wm_frame(), 16)           # 제목 표시줄까지 포함한 바깥 창
+        except Exception:
+            u32.GetParent.restype = ctypes.c_void_p
+            hwnd = u32.GetParent(ctypes.c_void_p(root.winfo_id())) or root.winfo_id()
+        u32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        return bool(u32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11 if on else 0x0))
+    except Exception:
+        return False
+
+
 def main():
     try:
         import ctypes
@@ -18,11 +34,13 @@ def main():
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x8000)
     except Exception:
         pass
+    from dmjudge.power import no_throttle
+    no_throttle()                        # 윈도우 11 효율 모드·타이머 제한에서 빼 달라고 (게임이 앞에 있어도 제 속도)
     import tkinter as tk
     from tkinter import messagebox
 
     from dmjudge import config as C
-    from dmjudge.session import Session
+    from dmjudge.session import Session, RESULTS_MSGS
     from dmjudge.ui import App
     from dmjudge.keys_win import key_process_main
     from dmjudge.capture import capture_process_main, grab_fullscreen
@@ -109,12 +127,12 @@ def main():
     from dmjudge.edition import is_obs
     from dmjudge.obs_server import ObsIndicator
     overlay = None
-    if not is_obs():                     # OBS판에는 indicator.py(게임 위에 띄우는 창)가 아예 없음
+    if not is_obs():                     # 안전판(OBS판)에는 indicator.py(게임 위에 띄우는 창)가 아예 없음
         from dmjudge.indicator import Indicator
         overlay = Indicator(root, cfg, ses)
         overlay.on_save = ctrl.save_cfg
         overlay.on_moved = app.schedule_restart
-    obs = ObsIndicator(cfg, ses, track_latency=overlay is None)
+    obs = ObsIndicator(cfg, ses, track_latency=overlay is None)   # OBS 브라우저 소스
     app.indicator = overlay
     app.obs = obs
 
@@ -148,7 +166,35 @@ def main():
 
     last_refresh = [0.0]
     rec_sent = [bool(cfg.get("record_save"))]
+    cover_sent = [None, 0.0]
+    cap_hb = [0.0]          # 캡처 프로세스가 마지막으로 살아 있다고 알린 때           # (마지막으로 캡처에 알린 분석기 창 위치, 알린 시각)
     diag_sent = [bool(cfg.get("diag_8b"))]
+
+    # 화면 캡처가 끊기면(게임 창 전환·전체 화면 전환·해상도 변경·모니터 절전·UAC 창 등에서 Desktop Duplication이
+    # DXGI 오류를 냄) 캡처 프로세스가 끝나 버려, 앱을 다시 켜기 전까지 아무것도 안 잡히던 문제 → 잠깐 뒤 새로 연결
+    cap_retry = {"n": 0, "at": None, "hist": []}
+
+    def cap_retry_later(msg):
+        now = time.time()
+        h = [x for x in cap_retry["hist"] if now - x < 60.0] + [now]
+        cap_retry["hist"] = h
+        delay = 1.5 if len(h) <= 5 else 10.0            # 1분 안에 계속 끊기면 천천히 다시 시도
+        cap_retry["at"] = now + delay
+        cap_retry["n"] += 1
+        ses.log("capretry", cap_retry["n"], msg[:120].replace("\n", " "))
+
+    def cap_retry_tick():
+        at = cap_retry["at"]
+        if at is None or time.time() < at:
+            return
+        cap_retry["at"] = None
+        if not cfg.get("geometry"):
+            return
+        app.set_status(msg="화면 캡처가 끊겨서 다시 연결하는 중… (%d번째)" % cap_retry["n"])
+        try:
+            ctrl.restart_capture()
+        except Exception as e:
+            app.set_status(msg="캡처 다시 연결 실패: %r" % (e,))
 
     def poll():
         pressed = False
@@ -166,6 +212,10 @@ def main():
                     app.set_status(keys="정상" if m[1] else "게임 창 밖 (키 무시 중)")
                 elif m[0] == "error":
                     app.set_status(keys="오류", msg=m[1])
+                    try:
+                        ses.log("error", str(m[1])[:1500].replace("\n", " | "))
+                    except Exception:
+                        pass
         except queue.Empty:
             pass
         if pressed:
@@ -183,24 +233,31 @@ def main():
                     ses.on_pred(m[1], m[2])
                 elif m[0] == "fstext":
                     ses.on_fstext(m[1], m[2])
-                elif m[0] == "lanes":
-                    ses.on_lanes(m[1])
-                elif m[0] == "lc":
-                    app.set_status(lc=(m[1], m[2]))
                 elif m[0] == "result":
                     rec = ses.on_result(m[1], m[2])
                     if rec is not None:
                         z = ses.zero
                         zt = ("  · 영점 보정 추천 %+.1f (%d곡)" % (z["best"], z["n"])) if z and z.get("n", 0) >= 3 else \
                              ("  · 영점 추천까지 %d곡 더" % (3 - len(ses.results))) if len(ses.results) < 3 else ""
-                        mt = ""
-                        if rec.get("mission"):
-                            mt = "  · 미션 곡(하드 판정)으로 저장" + ("" if cfg.get("game_mode") == "미션" else
-                                                               " — 게임 모드를 [미션]으로 바꾸면 미션 곡들로 영점을 추천해요")
+                        if ses.zero_run_on():          # 영점 조절 중: 이번 판까지의 추천 (자세한 안내는 위 막대)
+                            zt = "  · " + ses.zero_run_text(ses.zero_run_state()).split("\n")[0]
+                        mt = "  · 미션 곡(하드 판정)으로 저장" if rec.get("mission") else ""
+                        if rec.get("excl"):
+                            mt += "  · 분석기가 잡은 노트가 게임보다 많아서(%s) 이 곡은 영점 추천에서 뺐어요" % rec["excl"]
+                        if rec.get("judge_set"):
+                            jn = {"normal": "노멀", "hard": "하드", "max": "맥스"}
+                            mt += "  · 게임 결과로 보니 %s 판정이라 %s(±%.2f)로 저장 (설정은 %s)" % (
+                                jn.get(rec["judge"], rec["judge"]), jn.get(rec["judge"], rec["judge"]), rec["win"],
+                                jn.get(rec["judge_set"], rec["judge_set"]))
                         kh = ses.key_hint()
-                        app.set_status(msg="결과 화면 읽음: MAX 100%% %d · 100%% 아님 %d · BREAK %d  (분석기 범위 밖 %d)%s%s%s" % (
+                        if not kh:
+                            cfg["keys_ok"] = True       # 체크리스트 ③: 곡 끝 키 확인에 걸린 게 없음
+                        for h_ in (ses.mode_hint(), ses.sync_hint(rec), ses.env_hint(rec)):   # 곡 끝 안내 (v0.6.2)
+                            if h_:
+                                kh = (kh + "\n" + h_) if kh else h_
+                        app.set_status(msg="결과 화면 읽음: MAX 100%% %d · 100%% 아님 %d · BREAK %d  (분석기 범위 밖 %d)%s%s%s%s" % (
                             rec["game"][0], rec["non100"], rec["brk"], ses.predicted_out(rec), zt, mt,
-                            ("\n" + kh) if kh else ""))
+                            ses.gmode_hint(rec), ("\n" + kh) if kh else ""))
                         app.on_song_end()
                     if len(m) > 3 and m[3] is not None and cfg.get("record_save"):
                         ses.save_record(m[3], m[2], cover=app.window_rect())
@@ -214,54 +271,122 @@ def main():
                     if rec is not None:
                         z = ses.zero
                         zt = ("  · 영점 보정 추천 %+.1f (%d곡)" % (z["best"], z["n"])) if z and z.get("n", 0) >= 3 else ""
-                        gm = "" if cfg.get("game_mode") in ("래더", "버서스 매치") else \
-                            " — 게임 모드를 [래더]로 바꾸면 래더 곡들로 영점을 추천해요"
+                        if ses.zero_run_on():
+                            zt = "  · " + ses.zero_run_text(ses.zero_run_state()).split("\n")[0]
                         app.set_status(msg="래더 %d라운드 점수 읽음: %s점 (%s쪽, 분석기 예상 %s점)%s  · 래더 곡으로 저장%s" % (
                             rec["round"], format(rec["score"], ","), "왼" if rec.get("side") == "L" else "오른",
-                            format(ses.predicted_score(rec) or 0, ","), zt, gm) + (
+                            format(ses.predicted_score(rec) or 0, ","), zt, ses.gmode_hint(rec)) + (
                             ("\n" + ses.key_hint()) if ses.key_hint() else ""))
                         app.on_song_end()
                     if len(m) > 3 and m[3] is not None and cfg.get("record_save"):
                         ses.save_record(m[3], m[2], cover=app.window_rect(), ladder=m[1])
+                elif m[0] == "rpeek":              # 결과 숫자를 읽는 순간: 분석기 창이 숫자를 가리므로 잠깐 투명하게
+                    try:
+                        app.root.attributes("-alpha", 0.0)
+                        app.root.after(650, lambda: app.root.attributes(
+                            "-alpha", float(cfg["ui"].get("alpha", 0.92))))
+                    except Exception:
+                        pass
+                elif m[0] == "hb":                 # 캡처 프로세스 살아 있음
+                    cap_hb[0] = time.perf_counter()
+                elif m[0] == "caphang":            # 캡처 장치가 멈춤 → 캡처를 다시 시작
+                    ses.log("caphang", m[1], m[2])
+                    cap_hb[0] = time.perf_counter()
+                    app.set_status(msg="화면 캡처가 멈춰서 다시 시작했어요.")
+                    root.after(300, ctrl.restart_capture)
+                elif m[0] == "rexcl":              # 결과 화면을 읽는 동안만 분석기 창을 화면 캡처에서 뺌 (깜빡임 없음)
+                    ok = set_capture_exclude(app.root, bool(m[1]))
+                    if m[1]:
+                        ses.log("rexcl", int(ok))
+                        try:
+                            cmd_q.put(("rexcl_ok", ok))
+                        except Exception:
+                            pass
+                elif m[0] == "rhid":               # 미션 결과 화면인데 분석기 창이 오른쪽 숫자를 가림
+                    ses.log("rhid")
+                    app.set_status(msg="분석기 창이 미션 결과 숫자(오른쪽 원 둘레)를 가려서 못 읽고 있어요. "
+                                       "결과 화면에 있는 동안 창을 왼쪽으로 옮기면 바로 읽어요. 미션을 칠 땐 창을 왼쪽에 두세요.")
+                elif m[0] == "rfail":              # 곡을 쳤는데 2분 동안 결과 화면을 못 읽음
+                    ses.log("rfail", m[2])
+                    app.set_status(msg="방금 곡은 결과 화면을 못 읽었어요 (중간에 나갔다면 괜찮아요). 결과 화면은 디맥을 "
+                                       "보더리스 창(또는 전체 화면)으로 켜야 읽어요. 창 모드이거나 분석기 창이 결과 숫자를 "
+                                       "가리면 못 읽고, 그러면 영점 추천도 안 나와요.")
+                elif m[0] == "lanes":              # 자동 판별: 곡 초반에 레인 수가 정해짐
+                    md = ses.on_lanes(m[1], m[2])
+                    if md:
+                        app._paint_mode()
+                        app.set_status(msg=("자동 판별: %s" % md) if m[1] is not None else
+                                       "자동 판별: 레인 수를 못 정해서 지난 모드(%s)로 분석해요" % md)
                 elif m[0] == "songend":
                     ses.on_songend(m[1])          # 기록만 (곡 끝 처리는 결과 화면을 읽었을 때만)
                 elif m[0] == "songstart":
-                    ses.log("songstart", round(m[1], 2))
+                    ses.on_songstart(m[1], m[2] if len(m) > 2 else None)
+                elif m[0] == "garr":               # '곡 끝' 상태라 캡처가 버린 도달 (키 입력과 맞으면 곡 시작)
+                    ses.on_garr(m[1], m[2], m[3], m[4], m[5], m[6] if len(m) > 6 else None)
                 elif m[0] == "vchg":
                     ses.on_vchg(m[1], m[2], m[3], m[4])
-                elif m[0] == "seg":
-                    ses.on_segment(m[1])
                 elif m[0] == "cap":
                     fps = m[1]
                     sk = m[5] if len(m) > 5 else 0
                     app.set_status(fps=fps, speed=m[2], proc=m[4] if len(m) > 4 else 0.0,
-                                   skip=(sk / (fps * 0.5)) if fps > 0 else 0.0,
-                                   thr=bool(m[6]) if len(m) > 6 else False)
-                    ses.log("cap", round(fps, 1), round(m[4] if len(m) > 4 else 0.0, 2), sk,
-                            int(bool(m[6])) if len(m) > 6 else 0)
+                                   skip=(sk / (fps * 0.5)) if fps > 0 else 0.0)
+                    ses.log("cap", round(fps, 1), round(m[4] if len(m) > 4 else 0.0, 2), sk)
                 elif m[0] == "error":
                     app.set_status(msg=m[1][:300])
+                    if m[1].startswith("캡처 오류") or m[1].startswith("화면 캡처 장치"):
+                        cap_retry_later(m[1])
                 elif m[0] == "info":
-                    app.set_status(msg="")
+                    if cap_retry["n"] and cap_retry["at"] is None:
+                        app.set_status(msg="화면 캡처가 끊겨서 다시 연결했어요 (%d번째)" % cap_retry["n"])
+                    else:
+                        app.set_status(msg="")
         except queue.Empty:
             pass
+        try:
+            if ses._garr and ses.check_reopen(time.perf_counter() * 1000.0):
+                cmd_q.put(("reopen", ses._reopen_t))
+        except Exception:
+            pass
+        cap_retry_tick()
         ses.tick()
         msgs = getattr(ses, "record_msgs", None)
         while msgs:
             app.set_status(msg=msgs.pop(0))
+        while RESULTS_MSGS:
+            app.set_status(msg=RESULTS_MSGS.pop(0))
+        nowc = time.perf_counter()
+        # 캡처 프로세스가 통째로 멈춤(1초마다 오는 신호가 8초 넘게 없음) → 다시 시작
+        pc = procs.get("cap")
+        if pc is not None and cap_hb[0] and nowc - cap_hb[0] > 8.0 and pc.is_alive():
+            cap_hb[0] = nowc
+            ses.log("caphang", "proc", 8)
+            app.set_status(msg="화면 캡처가 멈춰서 다시 시작했어요.")
+            root.after(10, ctrl.restart_capture)
+        if nowc - cover_sent[1] > 1.0:                         # 분석기 창 위치를 캡처에 알림 (결과 숫자를 가리는지)
+            cover_sent[1] = nowc
+            try:
+                rc = app.window_rect() if int(cfg.get("monitor", 0) or 0) == 0 else None
+                if rc is not None:
+                    rc = tuple(int(v) for v in rc) + (app.root.winfo_screenwidth(), app.root.winfo_screenheight())
+                if rc != cover_sent[0]:
+                    cover_sent[0] = rc
+                    cmd_q.put(("rcover", rc))
+            except Exception:
+                pass
         if bool(cfg.get("record_save")) != rec_sent[0]:      # [기록 저장] 켜고 끈 것을 캡처 프로세스에 알림
             rec_sent[0] = bool(cfg.get("record_save"))
             try:
                 cmd_q.put(("recsave", rec_sent[0]))
             except Exception:
                 pass
-        if bool(cfg.get("diag_8b")) != diag_sent[0]:          # [8B 진단 저장]을 켜면 저장 가능 개수를 늘림
+        if bool(cfg.get("diag_8b")) != diag_sent[0]:          # [진단용 화면 저장] 켜고 끄기를 캡처 프로세스에 알림
             diag_sent[0] = bool(cfg.get("diag_8b"))
-            if diag_sent[0]:
-                try:
-                    cmd_q.put(("dumpmax", 40))
-                except Exception:
-                    pass
+            try:
+                cmd_q.put(("dumpmax", 40) if diag_sent[0] else ("dumpoff",))
+            except Exception:
+                pass
+        if ses.dump_requests and not cfg.get("diag_8b"):
+            ses.dump_requests = []
         if ses.dump_requests:
             for tq in ses.dump_requests:
                 try:
