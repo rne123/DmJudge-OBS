@@ -22,8 +22,6 @@ _TMP = np.frombuffer(_raw[_N:], np.uint8).reshape(_N, 18, 12).astype(np.float32)
 # 1080p 기준 숫자 칸 (x 300~432, 줄 시작 y = 286 + 30*i, 글자 높이 약 19)
 X0, X1, Y0, Y1 = 300, 432, 275, 645
 ROW_Y = [286 + 30 * i for i in range(12)]
-NAMES = ["MAX 100%", "MAX 90%", "MAX 80%", "MAX 70%", "MAX 60%", "MAX 50%", "MAX 40%",
-         "MAX 30%", "MAX 20%", "MAX 10%", "MAX 1%", "BREAK"]
 MAX_DIST = 60.0      # 표본과의 차이(픽셀 합, 216칸 중) — 이보다 크면 숫자가 아님
 
 

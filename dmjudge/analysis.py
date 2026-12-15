@@ -38,6 +38,7 @@ class Matcher:
         self._held = {}                     # ch -> 지금 누르고 있는 키를 누른 시각
         self._holds = defaultdict(lambda: deque(maxlen=16))   # ch -> 최근 (누름, 뗌)
         self.body_drop = 0                  # 누르고 있는 롱노트 몸통을 새 노트로 잘못 잡은 것 (버림)
+        self.swapped = 0                    # 8B 사이드↔트리거가 바뀌어 잡힌 노트를 누른 키로 바로잡은 수
 
     def on_key(self, key_id, is_down, t, ch):
         if is_down:
@@ -129,7 +130,7 @@ class Matcher:
                     done = i + 1
                     continue
                 tc = ta + c                      # 이 노트의 판정 중심 시각
-                best, bd = None, W + 1
+                best = None
                 for p in prs:
                     if p[1] or p[0] > now or p[0] - tc > W or tc - p[0] > WE:
                         continue
@@ -139,7 +140,7 @@ class Matcher:
                         continue
                     # 게임처럼 '창 안에서 먼저 누른 입력'이 이 노트의 판정 (더 가까운 나중 입력이 아니라)
                     if best is None or p[0] < best[0]:
-                        best, bd = p, d
+                        best = p
                 if best is not None:
                     dd = best[0] - tc
                     # 사이드 롱노트 몸통 아래 노트가 범위 밖으로 짝지어지면: 몸통 그림을 노트로 잘못 잡아 다른 입력을
@@ -161,6 +162,23 @@ class Matcher:
                     # 늦게 친 입력: 통계 확정은 창 끝까지 기다리지만, 인디케이터에는 지금 바로 찍는다
                     self.provisional[id(a)] = (ta, ch, best[0] - ta, conf, a[4])
                 if now >= tc + W:
+                    sw = self._swap_press(ch, tc, now)
+                    if sw == "wait":
+                        break
+                    if sw is not None:
+                        ach, p = sw
+                        p[1] = True
+                        self.provisional.pop(id(a), None)
+                        self.swapped += 1
+                        dd = p[0] - tc
+                        self.hits.append((ta, ach, p[0] - ta, conf, a[4]))
+                        if conf >= 1.0:
+                            if dd < -fs:
+                                self.events.append(("fast", ach, now, dd, a[4]))
+                            elif dd > fs:
+                                self.events.append(("slow", ach, now, dd, a[4]))
+                        done = i + 1
+                        continue
                     self.provisional.pop(id(a), None)
                     # 앞뒤로 키를 하나도 안 누르던 구간(곡 시작 전 화면, 데모 재생 등)은 놓침으로 안 셈
                     if conf >= 1.0 and not (len(a) > 5 and a[5]) and any(abs(p - ta) < 1500.0 for p in self._any_press):
@@ -180,6 +198,29 @@ class Matcher:
                 keep.append(p)
             if ch in self.presses:
                 self.presses[ch] = keep
+
+    # 8B: 사이드(SL/SR)와 트리거(TL/TR)는 색이 비슷해 화면에서 서로 바뀌어 잡힐 때가 있다.
+    # 짝 없이 끝나는 노트인데 같은 쪽 다른 키(사이드↔트리거)를 SWAP_MS 안에 '아직 안 쓴' 채로 눌렀으면 그 누름이 이 노트.
+    # 곡 끝 정리 coach.fix_side_swap과 같은 규칙·같은 값 (RESCUE_KEY_MS). 4B·5B·6B는 TL/TR 키가 없어 아무 일도 안 함.
+    SIDE_SWAP = {"SL": "TL", "SR": "TR", "TL": "SL", "TR": "SR"}
+    SWAP_MS = 80.0
+
+    def _swap_press(self, ch, tc, now):
+        """짝 없이 끝나는 ch 노트(판정 중심 tc)에 쓸 수 있는 반대쪽 키 누름 → (채널, 누름) / None / 'wait'"""
+        alt = self.SIDE_SWAP.get(ch)
+        if alt is None:
+            return None
+        cand = [p for p in self.presses.get(alt, ()) if not p[1] and not p[2] and abs(p[0] - tc) <= self.SWAP_MS]
+        if not cand:
+            return None
+        p = min(cand, key=lambda q: abs(q[0] - tc))
+        # 그 누름 근처(창 안)에 올 반대쪽 채널 진짜 노트가 아직 화면에 안 닿았을 수 있으면 조금 기다림
+        if now < p[0] + self.W:
+            return "wait"
+        d = abs(p[0] - tc)
+        if any(b[1] >= 0 and abs(p[0] - (b[0] + self.center)) <= d for b in self.arrivals.get(alt, ())):
+            return None
+        return alt, p
 
     def reset(self):
         c, fw, fs = self.center, self.fast_win, self.fs
@@ -304,77 +345,6 @@ def histogram(values, lo=-100, hi=100, step=4, win=None):
     return edges, h
 
 
-def calibrate_from_game(e: np.ndarray, judge_setting: float, win: float, n_fast: int, n_slow: int):
-    """게임 결과(100% 밖 FAST 개수, SLOW 개수)와 가장 잘 맞는 보정값(ms)을 찾는다.
-    반환: (보정값, 그때의 FAST 밖 개수, SLOW 밖 개수)"""
-    if len(e) == 0:
-        return None
-    bs = np.arange(-80, 80.01, 0.5)
-    j = e[None, :] + judge_setting + bs[:, None]
-    ce = (j < -win).sum(1)
-    cl = (j > win).sum(1)
-    cost = np.abs(ce - n_fast) + np.abs(cl - n_slow)
-    best = bs[cost == cost.min()]
-    groups = np.split(best, np.where(np.diff(best) > 0.51)[0] + 1)
-    g = max(groups, key=len)
-    b = float((g[0] + g[-1]) / 2)
-    k = int(np.argmin(np.abs(bs - b)))
-    return b, int(ce[k]), int(cl[k])
-
-
-def calibrate_from_total(e: np.ndarray, judge_setting: float, win: float, n_out: int, lo=-40.0, hi=40.0):
-    """게임 결과 화면의 'MAX 100%가 아닌 노트 수'(MAX 90% 이하 합계, BREAK 제외)와 맞는 보정값.
-    디맥 결과 화면은 FAST/SLOW를 나눠 보여주지 않으므로 합계만으로 찾는다.
-    개수가 맞는 구간이 여러 개면 0에 가장 가까운 구간의 가운데. 반환: (보정값, FAST 밖, SLOW 밖, 구간 폭)"""
-    if len(e) == 0:
-        return None
-    bs = np.arange(lo, hi + 0.01, 0.5)
-    j = e[None, :] + judge_setting + bs[:, None]
-    ce = (j < -win).sum(1)
-    cl = (j > win).sum(1)
-    cost = np.abs(ce + cl - n_out)
-    best = bs[cost == cost.min()]
-    groups = np.split(best, np.where(np.diff(best) > 0.51)[0] + 1)
-    g = min(groups, key=lambda g: (abs((g[0] + g[-1]) / 2), -len(g)))
-    b = float((g[0] + g[-1]) / 2)
-    k = int(np.argmin(np.abs(bs - b)))
-    return b, int(ce[k]), int(cl[k]), float(g[-1] - g[0])
-
-
-def calibrate_joint(songs, win: float, lo=-40.0, hi=40.0):
-    """여러 곡의 (화면 기준 오차 배열, 판정 타이밍, 게임의 100% 아닌 개수)로 한 번에 보정값 찾기.
-    곡마다 '분석기 기준 범위 밖 개수'와 게임 숫자의 차이 합이 가장 작은 값.
-    반환: (보정값, 맞는 구간 시작, 끝, 차이 합) 또는 None"""
-    songs = [s for s in songs if len(s[0])]
-    if not songs:
-        return None
-    bs = np.arange(lo, hi + 0.01, 0.5)
-    cost = np.zeros(len(bs))
-    for e, js, n in songs:
-        j = np.asarray(e)[None, :] + float(js) + bs[:, None]
-        cost += np.abs(((j < -win) | (j > win)).sum(1) - int(n))
-    best = bs[cost == cost.min()]
-    groups = np.split(best, np.where(np.diff(best) > 0.51)[0] + 1)
-    g = min(groups, key=lambda g: (abs((g[0] + g[-1]) / 2), -len(g)))
-    return float((g[0] + g[-1]) / 2), float(g[0]), float(g[-1]), int(cost.min())
-
-
-def suggest_zero(j_raw: np.ndarray, labels: np.ndarray, win: float, w_label: float = 3.0, lo=-40.0, hi=40.0):
-    """게임 FAST/SLOW 글자와 가장 잘 맞는 영점 보정값 (추천용, 자동 적용하지 않음).
-    j_raw: 보정 전 판정 기준 오차, labels: -1(게임 FAST) / +1(게임 SLOW) / 0(글자 없음)"""
-    if len(j_raw) == 0 or not (labels != 0).any():
-        return None
-    bs = np.arange(lo, hi + 0.01, 0.5)
-    J = j_raw[None, :] + bs[:, None]
-    L = labels[None, :]
-    agree = np.where(L > 0, (J > win) * w_label, np.where(L < 0, (J < -win) * w_label, (np.abs(J) <= win) * 1.0))
-    sc = agree.sum(1)
-    best = bs[sc >= sc.max() - 1e-9]
-    groups = np.split(best, np.where(np.diff(best) > 0.51)[0] + 1)
-    g = max(groups, key=len)
-    return float((g[0] + g[-1]) / 2)
-
-
 # 영점 거울 해를 게임 FAST/SLOW 글자로 가를 때: 실시간 글자 짝짓기는 틀린 노트에 붙는 일이 많아서(실측 절반 가까이) 보수적으로
 LAB_SIGMA = 5.0
 LAB_NOISE = 0.3
@@ -467,7 +437,7 @@ def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=4
     '보정값 K일 때 범위 밖 개수'의 기댓값·분산을 구한 뒤, 모든 곡의 개수가 동시에 나올 확률이 가장 높은 K를 찾는다.
     (brk: 이보다 큰 오차는 BREAK로 볼 때 쓰는 값. 판정 등급이 1/60초씩 넓어져 MAX 1%가 분석기 짝짓기 범위(-190~+150)보다 넓으므로 기본은 끔)  
     반환: dict(best, lo, hi(95%), per=[(게임 개수, K=best일 때 예상 개수)]) 또는 None"""
-    from math import erf, sqrt
+    from math import sqrt
     # songs 항목: (e0, 게임 개수[, 노트별 게임 글자 -1 FAST / +1 SLOW / 0 못 봄[, 그 곡의 100% 범위]])
     # 영점(기기 지연)은 판정 종류와 상관없으므로, 하드·맥스 곡도 그 곡의 100% 범위로 계산해 같이 쓸 수 있다.
     # 5번째 값 = 래더처럼 점수만 아는 곡: {"score": 게임 점수, "N": 노트 수, "lam": BREAK·1% 비율} (게임 개수는 None)

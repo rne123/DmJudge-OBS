@@ -10,199 +10,21 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import time
 from collections import defaultdict
 
 import numpy as np
 
-# ------------------------------------------------------------------ 출처 (조언에 붙는 근거)
-SOURCES = {
-    "sms": ("박자에 맞춰 두드리는 연구에서 '평균 어긋남(치우침)'과 '흔들림(표준편차)'은 따로 보는 두 지표이고, "
-            "흔들림이 안정성의 지표. 훈련된 음악가일수록 흔들림이 작다.",
-            "Repp & Su (2013) Sensorimotor synchronization 리뷰", "https://link.springer.com/article/10.3758/s13423-012-0371-2"),
-    "nma": ("사람은 박자보다 수십 ms 일찍 치는 경향(음의 평균 어긋남)이 있고, 덜 일찍 치는 사람일수록 흔들림도 작다.",
-            "Psychological Research (2018) 음의 어긋남과 흔들림의 관계", "https://link.springer.com/10.1007/s00426-018-1043-2"),
-    "phase": ("어긋남이 생기면 다음 타격에서 일부(보통 절반 정도)만 고친다. 고치는 힘이 약하면 어긋남이 여러 노트에 걸쳐 "
-              "물결처럼 이어진다(연속 노트끼리 오차가 비슷해짐).",
-              "Repp & Keller / Vorberg 위상 보정 모델", "https://haskinslabs.org/sites/default/files/files/Reprints/HL1496.pdf"),
-    "visual": ("내려오는(움직이는) 시각 자극에 맞추기는 깜빡이는 자극보다 훨씬 정확하고 소리에 가깝지만, "
-               "같은 조건에서 소리에 맞출 때가 여전히 덜 흔들린다.",
-               "Hove·Iversen·Zhang·Repp (2013), Iversen 외 (2015)", "https://pmc.ncbi.nlm.nih.gov/articles/PMC4255154"),
-    "guidance": ("매 시도마다 즉시 결과를 보여주면 연습 중엔 잘하지만, 그 정보에 기대게 되어 장기 학습엔 오히려 불리할 수 있다 "
-                 "(가이던스 가설). 요약 피드백·가끔 보는 피드백이 대안.",
-                 "Winstein·Pohl·Lewthwaite, guidance hypothesis", "https://experts.nau.edu/en/publications/effects-of-physical-guidance-and-knowledge-of-results-on-motor-le/"),
-    "challenge": ("실력에 비해 너무 쉽거나 너무 어려운 과제는 학습이 덜 된다. 실력에 맞는 '적당히 어려운' 지점이 있다.",
-                  "Guadagnoli & Lee (2004) Challenge Point Framework", "https://en.wikipedia.org/wiki/Challenge_point_framework"),
-    "spacing": ("같은 연습량이면 몰아서 하는 것보다 나눠서 하는 편이 성과가 좋다(메타분석 효과크기 0.46).",
-                "Donovan & Radosevich (1999) 분산 연습 메타분석", "https://www.gwern.net/docs/spaced-repetition/1999-donovan.pdf"),
-    "sleep": ("손가락 순서 과제는 잠을 잔 뒤 기억이 굳는다는 연구가 많다(다만 '실력이 더 오른다'는 부분은 반론도 있음).",
-              "수면과 운동 순서 학습 연구 (찬반 모두 있음)", "https://pmc.ncbi.nlm.nih.gov/articles/PMC10474136"),
-    "warmup": ("쉬었다 다시 하면 처음 몇 분은 실력이 일시적으로 떨어진다(워밍업 감소). 다시 시작하기 직전에 "
-               "'같은 동작' 자체를 해 주는 것이 가장 효과적이었다.",
-               "Adams (1961) 워밍업 감소 리뷰, Anshel & Wrisberg (1993)", "https://coachsci.sdsu.edu/csa/vol122/anshel.htm"),
-    "fatigue": ("손가락을 최대로 빠르게 두드리면 10~30초 만에 속도가 떨어진다(주로 중추 피로).",
-                "Scientific Reports (2018) 손가락 두드리기 피로", "https://pmc.ncbi.nlm.nih.gov/articles/PMC6008331"),
-    "focus": ("몸 동작(손가락)보다 동작의 결과(노트·소리)에 주의를 두면 낫다는 메타분석이 있지만, 출판 편향을 보정하면 "
-              "효과가 거의 없다는 반론도 있다. '손을 일일이 신경 쓰지 않기' 정도로만 참고.",
-              "Chua 외 (2021) 메타분석 / McKay 외 (2024) 반론", "https://digitalscholarship.unlv.edu/kns_fac_articles/428"),
-    "choking": ("압박을 받으면 잘 익은 동작을 의식적으로 하나하나 통제하려 들어 오히려 무너진다(명시적 감시 이론).",
-                "Beilock & Carr, choking under pressure", "https://louisville.edu/psychology/decaro/lab/publications-2/decaro_thomas_albert_beilock_2011"),
-    "bimanual": ("양손 타이밍은 서로 묶여 있고(양손으로 치면 오히려 덜 흔들림), 주로 쓰는 손과 다른 손의 차이는 "
-                 "훈련(드러머·음악가)으로 줄어든다.",
-                 "Helmuth & Ivry (1996), Fujii 외 드러머 연구", "https://ivrylab.berkeley.edu/files/organized_pubs_pdfs/1996_helmuth_ivry_jephpp.pdf"),
-    "chord": ("피아니스트도 '동시에' 친 음이 실제로는 어긋나며, 같은 손 안의 어긋남은 작고 양손 사이 어긋남이 더 크다.",
-              "Goebl (2001) 피아노 동시 타건 어긋남", "https://iwk.mdw.ac.at/goebl/papers/Goebl_JASA2001_melodyLead.pdf"),
-    "deliberate": ("의도적 연습량은 게임 실력 차이의 약 26%를 설명한다(중요하지만 전부는 아님).",
-                   "Macnamara·Hambrick·Oswald (2014) 메타분석", "https://pubmed.ncbi.nlm.nih.gov/24986855/"),
-    # ---- BMS(발광·Overjoy·개전)·IIDX·LR2·beatoraja 커뮤니티 (v0.4.5 조사)
-    "iidx_judge": ("판정 타이밍은 리듬감보다 눈(판정선에 겹치는 순간)으로, 노트 수가 적당한 쉬운 곡으로 맞춘다. 빽빽한 곡은 노트를 줍느라 "
-                   "시선이 올라가 FAST가 늘고, 거기에 맞춰 판정을 옮기면 쉬운 곡에서 SLOW만 나오는 악순환. FAST/SLOW 비율은 참고만 하고, "
-                   "한 번 정하면 그날 컨디션·곡마다 바꾸지 말고 시선·배속으로 몸을 맞춘다.",
-                   "THE SAFARI — 판정 타이밍 조정 요령 (IIDX)", "https://the-safari.com/2279"),
-    "iidx_fasttrap": ("빽빽한 곡을 치기 쉽게 판정을 계속 옮겼더니 쉬운 곡에서 FAST가 쏟아졌다. 판정은 쉬운 부분에 맞추고, 그 판정으로 "
-                      "빽빽한 부분도 칠 수 있는 힘(강하게 누르는 연타)을 기르는 쪽이 실력이 늘었다.",
-                      "X-JIN — FAST 판정이 쏟아지는 함정 (IIDX)", "https://quasar5134.hatenablog.com/entry/2020/03/06/135452"),
-    "iidx_slow": ("SLOW가 많은 흔한 원인: 판정 타이밍이 안 맞음, 배속·가리개가 지나침, 실력보다 어려워 인식이 늦음, 시선이 너무 아래, "
-                  "피로·식사·졸음. 배속은 버틸 수 있는 한계보다 조금 아래로 정하고 자주 바꾸지 않는다.",
-                  "SLOW가 많이 나는 원인과 대처 (IIDX·BMS)", "https://www.otomata01.com/2022-01-19-220120/"),
-    "iidx_cond": ("인식이 또렷한 날은 FAST 쪽, 지쳐서 보고 치기까지 늦어지는 날은 SLOW 쪽으로 쏠린다(늘 치던 같은 기기 기준).",
-                  "IIDX 컨디션과 FAST/SLOW (중전 블로그)", "https://blog.goo.ne.jp/abeta0730/e/791c2cfdad079438db203956f8fc5e39"),
-    "iidx_deliberate": ("결과 화면만으로는 원인을 모른다. 플레이를 녹화해 보니 연타를 너무 세게 누르는 버릇이 있었는데 감각만으론 몰랐다. "
-                        "막연히 치지 말고 그날 과제와 연습 곡을 미리 정하고, 편한 영역에서 조금 벗어나 연습한다.",
-                        "rice Place — 비트매니아와 한계적 연습", "https://scrapbox.io/jigsaw/%E3%83%93%E3%83%BC%E3%83%88%E3%83%9E%E3%83%8B%E3%82%A2%E3%81%A8%E3%80%8C%E9%99%90%E7%95%8C%E7%9A%84%E7%B7%B4%E7%BF%92%E3%80%8D_-_rice_Place%E3%81%AE%E6%97%A5%E8%A8%98"),
-    "iidx_jack": ("연타(縦連)는 손가락 끝에 힘을 주지 말고 손목 스냅·팔뚝으로 '튕기듯' 친다. 누르는 힘보다 빨리 떼는 것을 의식한다. "
-                  "같은 레인 연타와 다른 노트를 같은 방식으로 치면 리듬이 덜 무너진다.",
-                  "IIDX 연타 공략 (SEIRYU, ひとみ 외)", "https://seiryu1210.xyz/entry/2020/07/12/003105"),
-    "oh_stream": ("스트림·버스트에서 밀리는 느낌이 들면, 노트를 못 읽어서가 아니라면 대개 키를 필요 이상 오래 누르고 있어서다. "
-                  "밀린다고 더 빨리 치려 하면 힘이 들어가 더 지친다.",
-                  "oh! 포럼 — 스트림·버스트 팁 (키를 오래 누르면 밀림)", "https://osu.ppy.sh/community/forums/posts/4655285"),
-    "iidx_relax": ("손가락은 팔을 늘어뜨렸을 때처럼 살짝 굽힌 모양으로. 중간 속도(BPM 150 안팎)에선 손목 힘을 완전히 빼고, "
-                   "빠른 곡에서만 위치를 잡을 만큼 힘을 준다. 팔꿈치에서 손끝까지 일직선이면 손목에 힘이 들어간 것.",
-                   "GIORNO — 힘 빼고 누르기 (IIDX)", "https://giorno-iidx.hatenablog.com/entry/2023/10/18/201931"),
-    "iidx_yoko": ("동시치기는 노트를 하나씩 보지 말고 가로 모양으로 한 번에 읽는다(横認識). 시야를 넓게 쓰면 모양과 타이밍 인식이 함께 "
-                  "안정되고, 시선이 한 점에 몰리면 반사적으로 FAST 쪽으로 쏠린다.",
-                  "高空なの — 보면을 제대로 인식하기 (IIDX)", "https://note.com/nano_takazora/n/n15891405170b"),
-    "bms_uya": ("가장 효과가 컸던 연습은 패턴(테마)별로 나눠 하기. 빠듯한 곡을 이지로 밀어붙이면 노트를 대충 보는 버릇이 생겨서, "
-                "쉬운 곡 스코어(AAA) 노리기로 바로잡았다. 판정을 좁혀서 치는 연습도 효과가 컸다. 팔꿈치를 너무 내리면 건초염 위험.",
-                "うや — BMS 의미 있었던 연습·없었던 연습 (발광)", "https://note.com/uya_otoge/n/ncfe62e8acf18"),
-    "bms_elma": ("2~3일 치고 하루 쉬기, 하루 1.5~2시간. 워밍업으로 단계적으로 올리고, 빠른 16분이 또렷이 쳐지는지·강한 연타가 들어가는지·"
-                 "배속이 어색하지 않은지 확인한 뒤 어려운 곡으로. 같은 곡은 하루 2번까지. 녹화로 약점을 찾고, 손에 이상이 오면 바로 멈춘다.",
-                 "elma — 발광개전 합격까지 연습 (BMS)", "https://note.com/exelma/n/nb567f3a746c4"),
-    "bms_hstk": ("약한 패턴은 될 때까지 따로 했고, 같은 곡만 반복하기보다 여러 패턴을 겪는 쪽이 효과가 컸다. 칠 수 있는 경계를 찾아 "
-                 "조금씩 올린다. 배속을 조금 낮춰 오래 쓰니 보는 힘과 스코어가 좋아졌다.",
-                 "はしたか — 발광개전까지 한 것 (BMS)", "https://hstk-mega.hatenablog.com/entry/2020/07/04/063712"),
-    "bms_jose": ("지력은 여러 축(긴 발광, 짧은 연타, 강하게 누르는 연타, 고속 등)으로 나뉘고 축마다 치는 법이 달라서 한 번에 한 축씩 연습한다. "
-                 "짧은 연타는 손가락 힘을 빼고 팔뚝·스냅으로. 같은 장르만 매일 하면 근육이 지쳐 다치기 쉬우니 날마다 나눈다.",
-                 "BMS 연습 방침 지론 (발광개전)", "http://jose.gg-blog.com/%E9%9F%B3%E3%82%B2%E3%83%BC%E6%8C%81%E8%AB%96/bms%E7%B7%B4%E7%BF%92%E6%96%B9%E9%87%9D%E6%8C%81%E8%AB%96"),
-    "bms_djamn": ("늘 같은 곡들로 워밍업을 고정하니 실력이 빨리 늘었다. 워밍업에 약한 장르를 넣으면 그대로 연습이 된다. "
-                  "강하게 누르는 연타는 하루만 쉬어도 떨어진다.",
-                  "DJ DJAMN — 2년 만에 Overjoy 합격한 연습법 (BMS)", "https://note.com/bms_amn/n/n65ec4c7f30b3"),
-    "bms_tight": ("연습 모드에서 판정을 좁혀(타이밍을 엄격하게) 치는 것을 꾸준히 하면 타이밍이 좋아진다. 어려운 구간만 골라 반복할 수도 있다.",
-                  "beatoraja 영어 가이드 (wcko87) — 연습 모드", "https://github-wiki-see.page/m/wcko87/beatoraja-english-guide/wiki/Practice-Mode"),
-    "bms_dmrv": ("BMS는 원하는 패턴 경향을 골라 연습할 수 있고, 4·5·6키 난이도표는 디맥으로 실력을 옮기기 좋다. "
-                 "높은(좁은) 판정으로 연습하면 디맥으로 돌아왔을 때 판정이 안정된다.",
-                 "디맥 리스펙트V 갤 — 실력을 늘리고 싶은 사람들을 위한 BMS 가이드 (2025)",
-                 "https://gall.dcinside.com/mgallery/board/view/?id=djmaxrespect&no=978593"),
-    "lr2_setup": ("수직동기(VSync)는 끄고, 오디오 버퍼는 소리가 깨지지 않는 선에서 최대한 낮게. 판정 자동 조정 값에 그대로 맞추지 말고 "
-                  "내가 정확히 쳤을 때 빛나는 위치를 찾는다.",
-                  "Tiny Diary — LR2에서 높은 점수가 나오는 설정", "https://sonchou.hatenadiary.org/entry/20090428/1240845132"),
-    "gaze": ("리듬게임 숙련자는 화면 한 지점에 시선을 고정해 두고 친다.",
-             "小原·藤波 (2010) 시선 추적으로 본 리듬게임 숙련", "https://www.ai-gakkai.or.jp/jsai2010/webprogram/2010/pdf/164.pdf"),
-    "ur": ("oh!의 UR은 판정 오차의 표준편차×10. '일관성'과 '정확도(치우침)'는 다른 것.",
-           "oh! wiki — Unstable rate", "https://osu.ppy.sh/wiki/en/Gameplay/Unstable_rate"),
-    "oh_acc": ("정확도 연습은 이미 잘 치는 쉬운 곡·BPM이 일정한 곡에서. 체력 구간 정확도와 기술 구간 정확도는 따로 연습해야 한다. "
-                "치우침은 판정 바(오차 막대)로 확인.",
-                "oh!man! 정확도 가이드 (ERA Zenith 외)", "https://osu.ppy.sh/community/forums/posts/8726685"),
-    "oh_4k": ("세게 친다고 빨라지지 않는다(작동점 근처에서 가볍게). 연타(잭)는 적당한 긴장으로 움직임 거리를 조절. "
-               "너무 어려운 곡만 하면 나쁜 습관이 굳는다. 약한 기술부터. 손목이 타는 느낌이면 멈추고 스트레칭, 저리면 중단. "
-               "한 번에 4시간 넘게 하지 말고 1~2시간 집중 후 쉬기.",
-               "oh!man! 4K 심화 가이드", "https://osu.ppy.sh/community/forums/posts/8681787"),
-    "etterna": ("설정(배속·영점)은 일정하게 유지하고 특정 패턴 때문에 바꾸지 말 것. 영점은 편한 곡에서 계속 남는 치우침일 때만. "
-                "시선 고정점. 손 동작을 일일이 생각하지 말 것. 단기 실력은 들쭉날쭉하지만 장기적으로는 오른다.",
-                "Improving in Etterna", "https://overthefraildream.net/writings/etterna-improvement"),
-    "bandori": ("실력보다 어려운 곡에서 틀리지 않으려고 서두르면 대부분 '얼리'가 뜬다. 이럴 땐 싱크를 건드리면 안 된다. "
-                "쉬운 채보로 판정 감을 몸에 익히고, 고레벨 꼴박 대신 한 단계 낮은 곡들을 고르게.",
-                "방도리 갤 판정 향상 가이드", "https://gall.dcinside.com/m/bang_dream/3145476"),
-    "sdvx_early": ("'일찍 치는 것'과 '빠르게 치는 것'은 다르다. 판정선·속도를 함부로 바꾸지 말고 여유 있는 난이도에서 "
-                   "정확한 타점 연습을.",
-                   "사볼 갤 판정 관련 글", "https://gall.dcinside.com/sdvx/970851"),
-    "sdvx_phys": ("특정 손가락 순서(예: 약지-엄지-검지)를 여러 속도로 '일정한 간격·정확한 순서'로 치는 연습. "
-                  "덜 쓰는 손(특히 왼손)은 따로 연습. 전체 얼리/레이트보다 '특정 패턴에서 터지는지'를 볼 것.",
-                  "사볼 갤 리듬 실력 늘리는 방법", "https://gall.dcinside.com/sdvx/1073136"),
-    "react_read": ("노트를 '읽지' 않고 '반응'해서 치면, 쉬운 곡에선 일찍, 빽빽한 곡에선 늦게 치게 된다.",
-                   "oh! 포럼 (Lights)", "https://osu.ppy.sh/community/forums/posts/7309922"),
-    "rush": ("어려운 구간에서 빨라지는 건 '패닉 반응'. 빠른 구간일수록 머릿속으로는 '느리게, 여유 있게'를 떠올리고, "
-             "느린 템포에서 메트로놈으로 연습.",
-             "Rushing for musicians (Cellofun)", "https://cellofun.eu/home/cello-blog-encyclopaedia/mechanics-technique/basic-principles-of-technique/fast-and-tricky-walk-jog-or-sprint/rushing/"),
-    "dc_basic": ("정확도 97%(S) 언저리가 나오는 곡이 연습하기 좋은 곡. 매일 여러 곡을 돌리고, 정확도가 처지는 곡은 다시 친다.",
-                 "디맥 갤 — 뉴비를 위한 실력 상승 정석", "https://gall.dcinside.com/ez2djmax/179123"),
-    "dc_lowlv": ("판정 연습은 자기 레벨보다 1~2단계 낮은 곡으로. 음악에서 악기 소리를 따로 들어 박자감을 기르고, 약한 패턴을 따로 연습.",
-                 "디맥 갤 — 판정 연습 관련 글", "https://gall.dcinside.com/ez2djmax/94752"),
-    "dc_skill2": ("연타(잭)는 손가락이 '돌아오는 시간'이 문제라 손목을 살짝 들고 떨듯이. 계단은 대부분 박자감 문제라 박 단위로 나눠 볼 것. "
-                  "롱노트를 잡고 있으면 다른 손가락이 둔해진다. 한 곡 반복(꼴박)은 빨리 늘지만 나쁜 습관도 굳으니 여러 곡 돌리기와 섞을 것.",
-                  "디맥 갤 — 실력 늘리는 법 2", "https://gall.dcinside.com/ez2djmax/179897"),
-    "dc_finger": ("손가락을 살짝 세워서 칠 것(눕히면 체력·판정 모두 손해, 관절에도 부담). 손등 힘은 빼되, 너무 빼면 늦게 눌린다.",
-                  "디맥 리스펙트V 갤 — 처리력 관련 글", "https://gall.dcinside.com/m/djmaxrespect/924077"),
-    "dc_setup": ("VSync·G-Sync·FreeSync 끄기, 프레임 제한 해제, Reflex 켜기, 오디오 버퍼 낮게. 판정·출력 타이밍은 함부로 건드리지 말 것. "
-                 "정확도 90% 초반이 나오는 곡은 판정 연습엔 너무 어렵고, 95% 이상 나오는 곡을 고를 것.",
-                 "디맥 리스펙트V 갤 — 닥터디붕 가이드", "https://gall.dcinside.com/m/djmaxrespect/1220094"),
-    "dc_speed": ("배속이 너무 느리면 일찍 치기 쉽다(3~4.5 정도 권장). 판정 연습은 95~99%가 나오는 곡에서. 판정선은 건드리지 말 것.",
-                 "디맥 리스펙트V 갤 — 판정 연습 관련 글", "https://gall.dcinside.com/m/djmaxrespect/824226"),
-    "dc_rotate": ("높은 레벨과 낮은 레벨을 번갈아 치고, 여러 곡 돌리기에 조금 어려운 곡을 섞는다는 의견과, 못 깨는 곡을 파야 처리력이 "
-                  "올라 판정도 따라온다는 반대 의견이 함께 있다. 공통점: 어느 한쪽만 하지 말 것.",
-                  "디맥 리스펙트V 갤 — 실력 향상 글 두 편", "https://gall.dcinside.com/m/djmaxrespect/106614"),
-    "sdvx_hold": ("롱노트를 잡고 트릴을 칠 때 롱노트 잡은 손가락에 힘이 너무 들어가 다른 손가락이 막히는 경우가 많다.",
-                  "사볼 갤 — 롱잡트릴 관련 글", "https://gall.dcinside.com/sdvx/1319107"),
-    "ez2on_stac": ("쉬운 노트를 자꾸 놓치면 가장 쉬운 4K 난이도로 리듬을 들으며 치고, 키를 짧게 끊어 치는(스타카토) 연습을 할 것.",
-                   "이지투온 갤 — 쉬운 노트 실수 관련 글", "https://gall.dcinside.com/m/ez2on/115627"),
-    "arca_sound": ("적정 난이도 곡에서 자기 키음을 들어 보고, 박자에 맞춰 치는지 그냥 '노트를 받아먹고' 있는지 확인할 것.",
-                   "아카라이브 리듬게임 채널", "https://arca.live/b/mgamm/73315224"),
-    "arca_hum": ("소리를 끄고 흥얼거리며 친 걸 녹음해 들어 보면 어디서 박자가 틀어지는지 알 수 있다(오답노트식 점검).",
-                 "아카라이브 프로젝트 세카이 채널", "https://arca.live/b/projectsekal/51194195"),
-    "arca_early": ("얼리가 많다고 판정선을 계속 올리지 말 것. 얼리는 처리가 버겁거나 뭉개 칠 때 나온다. 음악에 맞춰 칠 것.",
-                   "아카라이브 리듬게임 채널", "https://arca.live/b/mgamm/78389105"),
-    "arca_gaze": ("노트가 0.4~0.6초 정도 보이는 배속이 무난하고, 시선 고정이 가장 중요한 기본기. 패턴을 눈으로 쫓아가면 실수가 연쇄로 터진다.",
-                  "아카라이브 리듬게임·프로젝트 세카이 채널", "https://arca.live/b/mgamm/31156296"),
-    "lane_cover": ("배속을 올리고 가리개(레인 커버)를 쓰면 시선이 판정선 근처에 고정된다.",
-                   "방도리 갤 — 가리개 관련 글", "https://gall.dcinside.com/m/bang_dream/4014201"),
-    "health": ("손·손목이 아프면 참고 계속하지 말 것. 1~2시간마다 자리에서 일어나 몇 분 움직이고, 플레이 전 손·손목 준비운동.",
-               "Cleveland Clinic / Mayo Clinic e스포츠 건강 가이드", "https://health.clevelandclinic.org/hand-stretches-for-gamers/"),
-    "kbd": ("기계식 스위치 접점이 튀면 한 번 누른 게 두 번 들어간다(채터). 키보드 문제이므로 연습으로 고칠 수 없다.",
-            "oh! 포럼 / 디바운스 설명", "https://osu.ppy.sh/community/forums/posts/4342419"),
-}
+# 패턴 이름·공략 문구·출처·늘 지키면 좋은 것은 글이라 coach_text.py에 따로 둠
+from .coach_text import SOURCES, TAG_NAME, PAT_TEXT, PAT_SRC, _OUT_CTX_TEXT, GENERAL_TIPS  # noqa: F401
 
-# ------------------------------------------------------------------ 패턴 이름
-TAG_NAME = {
-    "single": "느린 단타",
-    "stream": "폭타",
-    "chord2": "2개 동치",
-    "chord3": "3개 이상 동치",
-    "jack": "같은 레인 연타",
-    "trill": "트릴",
-    "stair": "고속 계단",
-    "drrr": "드르륵(32분 이상)",
-    "fstair": "고속 계단(24분)",
-    "bigstair": "대계단(끝에서 끝까지)",
-    "trill1h": "한손 트릴",
-    "trill2h": "양손 트릴",
-    "spiral": "나선 계단(꺾이는 계단)",
-    "turn": "계단 꺾이는 노트",
-    "dstair": "이중 계단",
-    "zure": "즈레(붙어 오는 두 노트)",
-    "axis": "축",
-    "mixed": "혼합 프레이즈(양손 다른 리듬)",
-    "hold": "롱노트 잡은 채 치기",
-    "long": "롱노트 시작",
-    "side": "사이드",
-    "trigger": "트리거",
-    "burst": "밀도 높은 구간",
-    "calm": "밀도 낮은 구간",
-    "bpm": "변속 직후 3초",
-}
-TAG_ORDER = ["single", "stream", "chord2", "chord3", "jack", "trill", "trill1h", "trill2h", "drrr", "stair", "fstair", "bigstair",
-             "spiral", "turn", "dstair",
+# ------------------------------------------------------------------ 패턴 순서
+TAG_ORDER = ["single", "stream", "chord2", "chord3", "jack", "trill", "trill1h", "trill2h", "laser", "drrr", "stair", "fstair",
+             "bigstair", "spiral", "turn", "dstair", "pill", "pillstream",
              "zure", "axis", "mixed", "hold", "long", "side", "trigger", "burst", "calm", "bpm"]
-NEW_PAT = ("drrr", "trill1h", "trill2h", "fstair", "bigstair", "spiral", "turn", "dstair", "zure", "axis", "mixed")   # v0.6.2에 넣은 패턴
+NEW_PAT = ("drrr", "trill1h", "trill2h", "laser", "fstair", "bigstair", "spiral", "turn", "dstair", "pill", "pillstream",
+           "zure", "axis", "mixed")   # v0.6.2에 넣은 패턴
 
 KEY_NAME = {"1E": "A", "1F": "S", "20": "D", "21": "F", "22": "G", "23": "H", "24": "J", "25": "K", "26": "L",
             "27": ";", "2C": "Z", "2D": "X", "2E": "C", "2F": "V", "30": "B", "31": "N", "32": "M", "39": "Space",
@@ -380,6 +202,89 @@ def rescue_arrs(arrs, low, keys, hits, cfg, mode):
         hits[(ch, round(t, 2))] = d - t
         used[ch].append(d)
         used[ch].sort()
+        n += 1
+    out.sort()
+    return out, hits, n
+
+
+def rematch_free(arrs, keys, hits, cfg, mode):
+    """플레이 중 짝짓기가 놓친 짝 다시 잇기: 짝 없는 노트와 '아직 안 쓴' 같은 레인 누름을 RESCUE_KEY_MS 안에서
+    가까운 쌍부터 이음. (Nihilism 8B: 같은 노트가 10~30 ms 간격으로 두 번 기록된 곳에서, 플레이 중 짝짓기가 '더 가까운
+    다음 노트'에 양보하다 둘 다 놓침 — 누름은 노트와 0~20 ms 차이로 남아 있었음). 반환: (hits, 이은 수)"""
+    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
+    k2c = {}
+    for ch, ks in km.items():
+        for k in ([ks] if isinstance(ks, str) else ks):
+            k2c[str(k).upper()] = ch
+    downs = defaultdict(list)
+    for t, k, dn in keys:
+        ch = k2c.get(str(k).upper())
+        if dn and ch:
+            downs[ch].append(t)
+    used = defaultdict(set)
+    for (ch, t2), es in hits.items():
+        used[ch].add(round(t2 + es, 1))
+    pairs = []
+    for t, ch, lg in arrs:
+        if (ch, round(t, 2)) in hits:
+            continue
+        for d in downs.get(ch, ()):
+            if abs(d - t) <= RESCUE_KEY_MS and round(d, 1) not in used[ch]:
+                pairs.append((abs(d - t), ch, t, d))
+    hits = dict(hits)
+    taken_n, taken_p, n = set(), set(), 0
+    for _, ch, t, d in sorted(pairs):
+        kn, kp = (ch, round(t, 2)), (ch, round(d, 1))
+        if kn in taken_n or kp in taken_p:
+            continue
+        taken_n.add(kn)
+        taken_p.add(kp)
+        hits[kn] = d - t
+        n += 1
+    return hits, n
+
+
+# 8B는 사이드(SL/SR)와 트리거(TL/TR) 키가 따로라, 화면에서 사이드·트리거를 바꿔 잡으면 짝이 없어 놓침이 됨
+# (PPPP 8B: 트리거 롱노트 47개를 사이드로 잡아 분석기만 전부 놓침). 같은 쪽 다른 키를 실제로 눌렀으면 그쪽 노트로 바로잡음
+SIDE_SWAP_8B = {"SL": "TL", "SR": "TR", "TL": "SL", "TR": "SR"}
+
+
+def fix_side_swap(arrs, keys, hits, cfg, mode):
+    """8B: 짝 없는 사이드/트리거 노트 → RESCUE_KEY_MS 안에 같은 쪽 다른 키(사이드↔트리거)를 '아직 안 쓴' 채로 눌렀으면
+    그 채널 노트로 바꾸고 그 누름으로 오차를 잼. 반환: (arrs, hits, 바꾼 수)"""
+    if mode != "8B" or not arrs:
+        return arrs, hits, 0
+    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
+    k2c = {}
+    for ch, ks in km.items():
+        for k in ([ks] if isinstance(ks, str) else ks):
+            k2c[str(k).upper()] = ch
+    downs = defaultdict(list)
+    for t, k, dn in keys:
+        ch = k2c.get(str(k).upper())
+        if dn and ch in SIDE_SWAP_8B:
+            downs[ch].append(t)
+    used = defaultdict(set)
+    for (ch, t2), es in hits.items():
+        used[ch].add(round(t2 + es, 1))
+    out, hits, n = [], dict(hits), 0
+    for t, ch, lg in arrs:
+        alt = SIDE_SWAP_8B.get(ch)
+        if alt is None or (ch, round(t, 2)) in hits:
+            out.append((t, ch, lg))
+            continue
+        if (alt, round(t, 2)) in hits:       # 플레이 중에 이미 바로잡은 노트 (Matcher._swap_press): 채널 이름만 맞춤
+            out.append((t, alt, lg))
+            continue
+        own = [d for d in downs.get(ch, []) if abs(d - t) <= RESCUE_KEY_MS and round(d, 1) not in used[ch]]
+        cand = [d for d in downs.get(alt, []) if abs(d - t) <= RESCUE_KEY_MS and round(d, 1) not in used[alt]]
+        if own or not cand:
+            out.append((t, ch, lg))
+            continue
+        d = min(cand, key=lambda v: abs(v - t))
+        out.append((t, alt, lg))
+        hits[(alt, round(t, 2))] = d - t
+        used[alt].add(round(d, 1))
         n += 1
     out.sort()
     return out, hits, n
@@ -720,83 +625,10 @@ def _shape(runs_, bias, sd_pair):
     return out
 
 
-def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
-    """arrs: [(도달 시각, 채널, 롱노트?)] (신뢰도 1 이상, 이 곡 레인 수)
-    hits: {(채널, round(도달,2)): 화면 기준 오차}  (짝지어진 것)
-    keys: [(시각, 키, 누름?)], vch: [변속 시각]
-    js_calib: 판정 타이밍 + 영점 보정 (판정 기준 오차 = 화면 기준 + 이 값)
-    반환: 보고서 dict (조언 만들기의 입력)"""
-    win = float(win if win is not None else (cfg or {}).get("window_ms", 125.0 / 3.0))
-    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
-    key2ch = {}
-    for ch, ks in km.items():
-        for k in ([ks] if isinstance(ks, str) else ks):
-            key2ch[str(k)] = ch
+# ------------------------------------------------------------------ analyze 구역들 (analyze가 차례로 부름)
 
-    # 노트 목록
-    N = []
-    for t, ch, lg in arrs:
-        es = hits.get((ch, round(t, 2)))
-        N.append({"t": t, "ch": ch, "long": lg, "hit": es is not None,
-                  "e": (es + js_calib) if es is not None else None,
-                  "press": (t + es) if es is not None else None,
-                  "hand": hand_of(mode, ch, cfg), "tags": set()})
-    if len(N) < 30:
-        return None
-    nl = LANES_OF.get(mode, 6)
-
-    # 동시치기 묶음
-    groups, cur = [], [N[0]]
-    for nt in N[1:]:
-        if nt["t"] - cur[0]["t"] <= CHORD_TOL:
-            cur.append(nt)
-        else:
-            groups.append(cur)
-            cur = [nt]
-    groups.append(cur)
-    gt = [g[0]["t"] for g in groups]
-    if grid is None:                 # (시험용으로 정답 격자를 넣을 수 있게)
-        grid = beat_grid(gt)
-
-    def beats(gap, t):
-        bpm, sc = beat_at(grid, t)
-        if bpm is None or sc < GRID_MIN_SCORE or gap >= 1e8:
-            return None
-        return gap / (60000.0 / bpm)
-
-    # 곡의 주 BPM (박자 격자가 맞은 노트들에서 가장 많이 나온 BPM): 격자를 못 찾은 곳(변속 직후·곡 끝)에서
-    # 16분·32분을 가를 때 '임의의 ms' 대신 이 BPM의 음표 길이로 판단
-    bc_ = defaultdict(int)
-    for t_ in gt:
-        b_, sc_ = beat_at(grid, t_)
-        if b_ is not None and sc_ >= GRID_MIN_SCORE:
-            bc_[round(b_)] += 1
-    main_bpm = max(bc_.items(), key=lambda kv: kv[1])[0] if bc_ else None
-
-    def beats_m(gap, t):
-        """beats()와 같지만, 그 자리 격자가 없으면 곡의 주 BPM으로 (둘 다 없으면 None)"""
-        b_ = beats(gap, t)
-        if b_ is None and main_bpm:
-            b_ = gap / (60000.0 / main_bpm)
-        return b_
-
-    def is_fast(gap, t):
-        b = beats(gap, t)
-        return (b <= FAST_BEAT or gap <= FAST_MS) if b is not None else gap <= FAST_GAP
-    for gi, g in enumerate(groups):
-        main = [x for x in g if x["ch"].startswith("L")]
-        gp = gt[gi] - gt[gi - 1] if gi > 0 else 1e9
-        gn = gt[gi + 1] - gt[gi] if gi + 1 < len(groups) else 1e9
-        for x in g:
-            x["gi"], x["gsize"], x["gap_p"], x["gap_n"] = gi, len(main), gp, gn
-            x["beat_p"] = beats(gp, gt[gi])
-            if x["ch"] in ("SL", "SR"):
-                x["tags"].add("side")
-            elif x["ch"] in ("TL", "TR"):
-                x["tags"].add("trigger")
-            if x["long"]:
-                x["tags"].add("long")
-
+def _an_chords(beats, beats_m, groups, gt):
+    """analyze 구역: 동치 패턴(이어지는 동시치기) 붙이기"""
     # 동치 패턴 = 동시치기가 계속 이어지는 곳 (동시치기가 사이에 단타 없이, 8분 간격 이하로 한 마디 이상 연달아).
     # 폭타 안에 한두 번 섞인 동시치기는 폭타로 본다
     def chord_gap_ok(gp, t):
@@ -825,6 +657,9 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
             run_ = [gi] if nm >= 2 else []
     flush_chords()
 
+
+def _an_jacks(N, beats, beats_m):
+    """analyze 구역: 같은 레인 연타 붙이기"""
     # 같은 레인 연타: 같은 레인 노트가 12분·16분 같은 빠른 간격으로 3개 이상 이어질 때만 (2개짜리는 연타로 안 봄)
     # 연타 사슬 안 순서(jack_pos): 첫 노트 1, 다시 누르는 노트 2, 3 … — 'jack' 태그는 다시 누르는 노트에만
     def jack_gap_ok(gp, t):
@@ -852,6 +687,9 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
                     x["jack_gap"] = x["t"] - c_[i_ - 1]["t"]
                     x["jack_nv"] = note_value(beats(x["jack_gap"], x["t"]))
 
+
+def _an_trills(N, beats_m, groups, mode):
+    """analyze 구역: 트릴·레이저·계단 찾기"""
     # 단일 레인 묶음의 흐름에서 트릴·계단 찾기
     singles = [(gi, g[0]) for gi, g in enumerate(groups) if len(g) == 1 and g[0]["ch"].startswith("L")]
 
@@ -934,8 +772,9 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
             i = LN.index(run_[-1]) if False else i + 1
         else:
             i += 1
-    # 5B 예외 (사용자): 가운데 레인은 키 두 개(양손 검지)를 같이 쓰므로, 가운데 레인 16분 이상 연타가 길게(16분 8개·
-    # 더 빠르면 6개 이상)이어지면 양손 번갈아 치는 트릴로 봄 (연타가 아님)
+    # 레이저 (사용자, 5B): 가운데 레인은 키 두 개(양손 검지)를 같이 쓰므로, 가운데 레인 16분 이상 연타가 길게(16분 8개·
+    # 더 빠르면 6개 이상) 이어지면 양손을 번갈아 치는 '레이저'로 봄 (연타가 아님, 트릴과도 따로 셈)
+    lasers = []
     if mode == "5B":
         cur_c = []
         for x in [y for y in LN if y["hand"] == "가운데"] + [None]:
@@ -947,11 +786,14 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
                 bm_ = beats_m(g_med, cur_c[0]["t"])
                 need = 6 if (bm_ is not None and bm_ <= 0.2) or (bm_ is None and g_med <= 60.0) else 8
                 if len(cur_c) >= need:
-                    trills.append([(x_.get("gi", 0), x_) for x_ in cur_c])
+                    lasers.append(cur_c)
                     for x_ in cur_c:
                         x_["tags"].discard("jack")
                         x_["jack_pos"] = 0
             cur_c = [x] if x is not None else []
+    for r in lasers:
+        for x in r:
+            x["tags"].add("laser")
     for r in trills:
         hs_ = {x["hand"] for _, x in r}
         tg_ = "trill1h" if (hs_ <= {"왼손"} or hs_ <= {"오른손"}) else "trill2h" if hs_ == {"왼손", "오른손"} else None
@@ -973,6 +815,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         return True
 
     stairs = runs(stair_pred, 4)          # 고속 계단: 한 방향 4개 이상 (3개짜리 16분은 그냥 폭타)
+    return is16, lane, runs, stairs, trills
+
+
+def _an_drrr(beats, beats_m, groups, gt, lane, stairs):
+    """analyze 구역: 드르륵·고속 계단 붙이기"""
     # 드르륵 (사용자): 32분음표 이상(1/8박 이하) 간격으로 이어지는 노트 3개 이상 — 짧은 것도 긴 것도.
     # 32분 계단·흐름은 드르륵으로 보고 계단·폭타에서 뺌 (32분 트릴은 트릴로 둠)
     def is32(gap, t):
@@ -994,7 +841,7 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
     drrr_ids = set()
     for r in drrr_runs:
         xs_ = [x for gj in r for x in groups[gj] if x["ch"].startswith("L")]
-        if sum(1 for x in xs_ if "trill" in x["tags"]) >= len(xs_) / 2:
+        if sum(1 for x in xs_ if x["tags"] & {"trill", "laser"}) >= len(xs_) / 2:
             continue
         for x in xs_:
             x["tags"].add("drrr")
@@ -1006,25 +853,27 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
             x["tags"].add("stair")
             x["stair_dir"] = d
 
-    # 계단: 고속(1/6박 이하 또는 60 ms 이하 간격) / 대계단(모든 레인을 끝에서 끝까지)
-    main_n = len({x["ch"] for x in N if x["ch"].startswith("L")})
+    # 계단: 고속(1/6박 이하 또는 60 ms 이하 간격). 대계단은 아래 왕복 계단에서 정함
     for r in stairs:
         gaps_ = [b["t"] - a["t"] for (_, a), (_, b) in zip(r, r[1:])]
         g_med = float(np.median(gaps_))
         b_ = beats(g_med, r[0][1]["t"])
         fast_ = (b_ is not None and b_ <= 0.17) or (b_ is None and g_med <= 60.0)
-        ls_ = {lane(x) for _, x in r}
         for _, x in r:
             if fast_:
                 x["tags"].add("fstair")
-            if len(ls_) >= max(4, main_n):
-                x["tags"].add("bigstair")
+    return drrr_ids, stairs
 
-    # --- 그 밖의 패턴 (v0.6.2): 나선 계단·꺾이는 노트 / 이중 계단 / 코드잭 / 즈레 / 축 / 혼합 프레이즈
+
+def _an_others(beats, drrr_ids, groups, gt, is16, is_fast, lane, nl, runs):
+    """analyze 구역: 왕복 계단·대계단·겹계단·알약·즈레·축 붙이기"""
+    # --- 그 밖의 패턴: 왕복 계단·대계단 / 겹계단 / 알약 / 즈레 / 축 / 폴리리듬
+    # 왕복 계단 (사용자: 계단에 넣음): 옆 레인으로 16분 이상 이어지다 방향이 꺾이는 계단 (3레인 이상, 5개 이상)
+    # 대계단 (사용자): 그중 모든 레인을 순서대로 지나고, 끝 레인(1번·마지막)에서만 꺾이는 것 (예: 12345432123454321)
     def zig_pred(cur, nx):
         gi, x = nx
         pgi, p = cur[-1]
-        return gi == pgi + 1 and is_fast(x["t"] - p["t"], x["t"]) and abs(lane(x) - lane(p)) == 1
+        return gi == pgi + 1 and is16(x["t"] - p["t"], x["t"]) and abs(lane(x) - lane(p)) == 1
     for r in runs(zig_pred, 5):
         ls = [lane(x) for _, x in r]
         if len(set(ls)) < 3:                         # 두 레인만 오가면 트릴
@@ -1032,13 +881,19 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         turns = [i for i in range(1, len(ls) - 1) if (ls[i] - ls[i - 1]) * (ls[i + 1] - ls[i]) < 0]
         if not turns:
             continue
+        if sum(1 for _, x in r if id(x) in drrr_ids) >= len(r) / 2:
+            continue                                 # 32분이면 드르륵
+        big_ = min(ls) == 1 and max(ls) == nl and all(ls[i] in (1, nl) for i in turns)
         for _, x in r:
+            x["tags"].add("stair")
             x["tags"].add("spiral")
+            if big_:
+                x["tags"].add("bigstair")
         for i in turns:
             r[i][1]["tags"].add("turn")
 
     mains = [[x for x in g if x["ch"].startswith("L")] for g in groups]
-    dr = []
+    dr, pl = [], []
     for gi in range(len(groups)):
         m = mains[gi]
         ok = False
@@ -1047,10 +902,18 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
             b_ = sorted(lane(x) for x in m)
             sh_ = (b_[0] - a_[0], b_[1] - a_[1])
             ok = sh_[0] == sh_[1] and abs(sh_[0]) == 1
-            if ok and dr and dr[-1][1] == gi - 1 and dr[-1][2] == sh_[0]:
-                dr[-1] = (dr[-1][0], gi, sh_[0])
-            elif ok:
-                dr.append((gi - 1, gi, sh_[0]))
+            # 겹계단 (사용자): 한 칸 띈 동치(13 24 35 46)가 한 칸씩 같은 방향으로
+            if ok and a_[1] - a_[0] == 2 and b_[1] - b_[0] == 2:
+                if dr and dr[-1][1] == gi - 1 and dr[-1][2] == sh_[0]:
+                    dr[-1] = (dr[-1][0], gi, sh_[0])
+                else:
+                    dr.append((gi - 1, gi, sh_[0]))
+            # 알약 (사용자): 붙은 두 노트(12 23 34 …)가 한 칸씩 옮겨 감 — 한 레인을 이어서 다시 누르므로 연타·가치오시류
+            if ok and a_[1] - a_[0] == 1 and b_[1] - b_[0] == 1:
+                if pl and pl[-1][1] == gi - 1:
+                    pl[-1] = (pl[-1][0], gi)
+                else:
+                    pl.append((gi - 1, gi))
         # 즈레: 동시치기는 아닌데 아주 붙어 오는 두 노트 (1/6박 이하 또는 45 ms 이하),
         # 앞뒤 노트와는 그 간격의 2배 넘게 떨어져 있어야 함 (빠른 계단·스트림 전체가 즈레로 잡히지 않게)
         if gi > 0 and m and mains[gi - 1]:
@@ -1067,6 +930,29 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
             for gi in range(g0, g1 + 1):
                 for x in mains[gi]:
                     x["tags"].add("dstair")
+    for g0, g1 in pl:
+        if g1 - g0 >= 2:
+            for gi in range(g0, g1 + 1):
+                for x in mains[gi]:
+                    x["tags"].add("pill")
+    # 알약폭타 (사용자): 붙은 두 노트 동치가 폭타처럼 16분 이상으로 이어지는 흐름 (폭타와 같은 길이: 8그룹 이상)
+    cur_p = []
+
+    def flush_pill(cs):
+        if len(cs) >= 8:
+            for gj in cs:
+                for x in mains[gj]:
+                    x["tags"].discard("pill")
+                    x["tags"].add("pillstream")
+    for gi in range(len(groups)):
+        m = mains[gi]
+        is_p = len(m) == 2 and abs(lane(m[0]) - lane(m[1])) == 1
+        if is_p and cur_p and gi == cur_p[-1] + 1 and is16(gt[gi] - gt[gi - 1], gt[gi]):
+            cur_p.append(gi)
+            continue
+        flush_pill(cur_p)
+        cur_p = [gi] if is_p else []
+    flush_pill(cur_p)
 
     for r in runs(lambda cur, nx: nx[0] == cur[-1][0] + 1 and is_fast(nx[1]["t"] - cur[-1][1]["t"], nx[1]["t"])
                   and nx[1]["ch"] != cur[-1][1]["ch"], 6):
@@ -1081,29 +967,113 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
                 if x["ch"] == ch_:
                     x["tags"].add("axis")
 
-    # 혼합 프레이즈: 같은 2초 안에서 왼손·오른손이 서로 다른 박자 계열(2분할 ↔ 3분할)로 치는 곳
-    fam = {"32분": 2, "16분": 2, "8분": 2, "4분": 2, "점8분": 2, "24분": 3, "셋잇단 8분": 3, "셋잇단 4분": 3}
-    lasth = {}
-    for x in N:
-        hd_ = x.get("hand")
-        if hd_ not in ("왼손", "오른손") or not x["ch"].startswith("L"):
-            continue
-        p = lasth.get(hd_)
-        if p is not None and x["t"] - p["t"] > CHORD_TOL:
-            x["hand_nv"] = fam.get(note_value(beats(x["t"] - p["t"], x["t"])))
-        lasth[hd_] = x
-    hx = [x for x in N if x.get("hand_nv")]
-    hts = np.array([x["t"] for x in hx]) if hx else np.array([])
-    for i, x in enumerate(hx):
-        lo_, hi_ = np.searchsorted(hts, x["t"] - 1000.0), np.searchsorted(hts, x["t"] + 1000.0)
-        fl = defaultdict(lambda: defaultdict(int))
-        for y in hx[lo_:hi_]:
-            fl[y["hand"]][y["hand_nv"]] += 1
-        if len(fl) == 2:
-            dom = {h_: max(v.items(), key=lambda kv: kv[1]) for h_, v in fl.items()}
-            if (all(c >= 3 for _, c in dom.values()) and len({f for f, _ in dom.values()}) == 2):
-                x["tags"].add("mixed")
 
+def _an_mixed(N, grid, main_bpm):
+    """analyze 구역: 복잡한 박자 찾기"""
+    # 복잡한 박자 (사용자): 2분할(8분·16분) 계열과 3분할(셋잇단·24분) 계열이 한 마디 안에 많이 섞여 나오는 곳
+    #  - 박은 곡의 주 BPM과 그 간단한 비율 중 16분 격자에 가장 잘 맞는 것 (섞인 구간은 격자가 1.5배 BPM으로 읽히기 쉬움)
+    #  - 4박씩 1박씩 밀며, 노트(트리거·사이드 포함)가 가장 많이 맞는 1/24박 격자 위치·BPM(±1.5%)과 정박을 찾음
+    #  - 박마다 엇박 노트 자리로 '2'(1/4·1/2박 계열) / '3'(1/3·1/6박 계열) / 'b'(둘 다)
+    #    24분 자리가 있는 박의 1/2박 노트는 24분 흐름의 일부(3)
+    #  - 2계열 박 2박 이상, 3계열 박 2박 이상이고, 두 계열이 한 박에 같이 있거나 박마다 2번 이상 번갈아 나오면 복잡한 박자
+    #    (16분 → 셋잇단으로 한 번 넘어가는 곳, 마디에 한 번 끼는 24분 드르륵은 빠짐)
+    #  - 섞인 구간이 한 마디(첫 노트~마지막 노트 3.5박) 이상 이어지는 곳만 남김
+    TWO_ = {3, 6, 9, 15, 18, 21}
+    THR_ = {4, 8, 16, 20}
+    W0_ = {0: 3.0, 12: 2.0, 6: 1.0, 18: 1.0, 8: 1.0, 16: 1.0}
+    W24_ = np.zeros(24)
+    for k_, v_ in W0_.items():
+        W24_[k_] = v_
+    ROT24_ = (np.arange(24)[None, :] - np.arange(24)[:, None]) % 24     # [k, m] = (m - k) % 24
+    cx_ts = np.array(sorted({round(x["t"], 1) for x in N}))
+    cx_beat = None
+    if main_bpm and len(cx_ts) >= 40:
+        g_ = np.diff(cx_ts)
+        g_ = g_[(g_ > 20) & (g_ < 1500)]
+
+        def fit16(b):
+            u = 60000.0 / b / 4.0
+            r = g_ / u
+            return float((np.abs(r - np.round(r)) * u <= GRID_TOL_MS).mean())
+        best_ = None
+        for rr in (1, 0.5, 2 / 3, 0.75, 4 / 3, 1.5, 2):
+            c_ = main_bpm * rr
+            if not (118 <= c_ <= 300):
+                continue
+            cs_ = np.arange(c_ * 0.97, c_ * 1.03, 0.05)
+            fs_ = np.array([fit16(b) for b in cs_])
+            k_ = int(np.argmax(fs_))
+            if best_ is None or fs_[k_] > best_[0] + 0.02 or (abs(fs_[k_] - best_[0]) <= 0.02 and cs_[k_] < best_[1]):
+                best_ = (float(fs_[k_]), float(cs_[k_]))
+        cx_beat = best_[1] if best_ else None
+    SIMPLE_ = {p_ / q_ for p_ in range(1, 5) for q_ in range(1, 5)}
+    byt_ = defaultdict(list)
+    for x in N:
+        if x["ch"].startswith("L"):
+            byt_[round(x["t"], 1)].append(x)
+    t_ = cx_ts[0] if (cx_beat and len(cx_ts)) else 0.0
+    while cx_beat and t_ < cx_ts[-1]:
+        bpm_, sc_ = beat_at(grid, t_)
+        if bpm_ is None or sc_ < GRID_MIN_SCORE:
+            t_ += 500.0
+            continue
+        B_ = cx_beat if any(abs(bpm_ / cx_beat / r_ - 1) < 0.02 for r_ in SIMPLE_) else bpm_
+        L0_ = 60000.0 / B_
+        lo_, hi_ = np.searchsorted(cx_ts, t_ - L0_ / 48), np.searchsorted(cx_ts, t_ + 4 * L0_ - L0_ / 48)
+        w_ = cx_ts[lo_:hi_]
+        if len(w_) < 8:
+            t_ += L0_
+            continue
+        bs_ = B_ * np.arange(0.985, 1.0151, 0.0025)
+        phs_ = np.arange(0, 1, 0.02)
+        best_ = (-1, 0, 0.0)
+        for j_, b_ in enumerate(bs_):
+            u_ = 60000.0 / b_ / 24.0
+            r_ = (w_ - t_) / u_
+            c_ = (np.abs(((r_[None, :] - phs_[:, None]) + .5) % 1 - .5) <= GRID_TOL_MS / u_).sum(1)
+            k_ = int(np.argmax(c_))
+            if c_[k_] > best_[0]:
+                best_ = (int(c_[k_]), j_, float(phs_[k_]))
+        u_ = 60000.0 / bs_[best_[1]] / 24.0
+        r_ = (w_ - t_) / u_
+        q_ = np.round(r_ - best_[2]).astype(int)
+        on_ = np.abs(r_ - best_[2] - q_) <= GRID_TOL_MS / u_
+        cnt_ = np.bincount(q_[on_] % 24, minlength=24)     # 격자 위 노트가 한 박 24칸 중 어디에 몇 개
+        kb_ = int(np.argmax((W24_[ROT24_] * cnt_[None, :]).sum(1)))   # 마디 첫 박 자리 = 가중치 합이 가장 큰 칸
+        pos_ = [int((qq - kb_) % 24) if o else None for qq, o in zip(q_, on_)]
+        bt_ = [int((qq - kb_) // 24) if o else None for qq, o in zip(q_, on_)]
+        lab_ = []
+        for b_ in range(4):
+            P_ = {pos_[i] for i in range(len(w_)) if bt_[i] == b_}
+            h3_ = bool(P_ & THR_)
+            h2_ = bool(P_ & TWO_) or (12 in P_ and not (P_ & {4, 20}))
+            lab_.append("b" if (h2_ and h3_) else "2" if h2_ else "3" if h3_ else "-")
+        n2_ = sum(1 for l_ in lab_ if l_ in "2b")
+        n3_ = sum(1 for l_ in lab_ if l_ in "3b")
+        sw_ = sum(1 for a_, c_ in zip(lab_, lab_[1:]) if a_ in "23" and c_ in "23" and a_ != c_)
+        if n2_ >= 2 and n3_ >= 2 and ("b" in lab_ or sw_ >= 2):
+            k3_ = [j_ for j_ in range(4) if lab_[j_] in "3b"]
+            for i in range(len(w_)):
+                if bt_[i] is not None and k3_[0] <= bt_[i] <= k3_[-1] and lab_[bt_[i]] != "-":
+                    for x in byt_.get(round(float(w_[i]), 1), []):
+                        x["tags"].add("mixed")
+        t_ += L0_
+    if cx_beat:                                   # 짧게 스치는 곳은 빼고, 섞인 구간이 한 마디(4박) 이상 이어지는 곳만
+        Lb_ = 60000.0 / cx_beat
+        mx_ = [x for x in N if "mixed" in x["tags"]]
+        run_ = []
+        for x in mx_ + [None]:
+            if x is not None and run_ and x["t"] - run_[-1]["t"] <= 1.5 * Lb_:
+                run_.append(x)
+                continue
+            if run_ and run_[-1]["t"] - run_[0]["t"] < 3.5 * Lb_:
+                for y in run_:
+                    y["tags"].discard("mixed")
+            run_ = [x] if x is not None else []
+
+
+def _an_holds(N, key2ch, keys):
+    """analyze 구역: 롱잡·키 누름 시간·밀도"""
     # 롱노트 잡고 있는 동안 다른 레인 치기
     downs = defaultdict(list)
     ups = defaultdict(list)
@@ -1160,14 +1130,19 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
             x["tags"].add("burst")
         elif d <= lo_d:
             x["tags"].add("calm")
+    return dw_pairs, hi_d
 
+
+def _an_finish_tags(N, groups, gt, is16, vch):
+    """analyze 구역: 변속 직후·단타·패턴 우선순위·폭타"""
     # 변속 직후
     for x in N:
         if any(0 <= x["t"] - v <= 3000.0 for v in vch):
             x["tags"].add("bpm")
 
     # 연속 단타 / 느린 단타(기준)
-    special = {"jack", "trill", "stair", "drrr", "hold", "side", "trigger", "chord2", "chord3", "long"}
+    special = {"jack", "trill", "laser", "stair", "drrr", "dstair", "pill", "pillstream", "hold", "side", "trigger",
+               "chord2", "chord3", "long"}
     for x in N:
         if x["tags"] & special:
             continue
@@ -1179,14 +1154,18 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         elif slow and x["ch"].startswith("L") and "burst" not in x["tags"]:
             x["tags"].add("single")
 
-    # 패턴은 한 노트에 하나만 (우선순위: 트릴 > 드르륵 > 고속 계단 > 연타) — 같은 노트가 두 패턴에 겹치지 않게
-    PRIO = ("trill", "drrr", "stair", "jack")
+    # 패턴은 한 노트에 하나만 (우선순위: 레이저 > 알약폭타 > 알약 > 겹계단 > 트릴 > 드르륵 > 고속 계단 > 연타)
+    # — 같은 노트가 두 패턴에 겹치지 않게. 알약폭타·알약·겹계단은 동치 모양 자체가 패턴이라 그 노트에서는 트릴·동치보다 먼저
+    PRIO = ("laser", "pillstream", "pill", "dstair", "trill", "drrr", "stair", "jack")
     for x in N:
         hit_ = [t_ for t_ in PRIO if t_ in x["tags"]]
         for t_ in hit_[1:]:
             x["tags"].discard(t_)
+        if x["tags"] & {"pillstream", "pill", "dstair"}:
+            x["tags"].discard("chord2")
+            x["tags"].discard("chord3")
         if "stair" not in x["tags"]:
-            for t_ in ("fstair", "bigstair"):
+            for t_ in ("fstair", "bigstair", "spiral", "turn"):
                 x["tags"].discard(t_)
         if "trill" not in x["tags"]:
             for t_ in ("trill1h", "trill2h"):
@@ -1194,7 +1173,7 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
 
     # 폭타 (사용자): 일반적인 16비트 — 16분(주 BPM 기준 1/4박) 간격으로 노트가 8개(2박) 이상 이어지는 흐름.
     # 이미 트릴·드르륵·고속 계단·연타·동치 패턴인 노트는 빼고 셈 (그 패턴들이 끊는 곳에서 흐름도 끊김)
-    taken = ("trill", "drrr", "stair", "jack", "chord2", "chord3")
+    taken = ("trill", "laser", "drrr", "stair", "jack", "chord2", "chord3", "dstair", "pill", "pillstream")
     cur_s = []
     def flush_stream(cs):
         if len(cs) >= 8:
@@ -1211,7 +1190,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         flush_stream(cur_s)
         cur_s = [gi] if free else []
     flush_stream(cur_s)
+    return special
 
+
+def _an_stats(N, special, win):
+    """analyze 구역: 전체·패턴별 통계"""
     # ---- 통계
     H = [x for x in N if x["hit"]]
     E = np.array([x["e"] for x in H])
@@ -1265,7 +1248,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         return s
 
     tags = {t: tagstat(t) for t in TAG_ORDER}
+    return E, H, allst, base, base_name, tags
 
+
+def _an_lanes(H, N, allst, cfg, mode):
+    """analyze 구역: 레인·손 치우침"""
     # 레인·손
     lanes = {}
     for ch in sorted({x["ch"] for x in N}):
@@ -1294,7 +1281,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         s["n_all"] = len(xs)
         s["nc"] = _stats([x["e"] for x in xs if x["hit"] and not is_chord(x)])
         hands[hd] = s
+    return hands, lane_bias, lanes
 
+
+def _an_detail(H, N, allst, groups, lane_bias, nl, trills):
+    """analyze 구역: 동치·트릴·연타·계단·롱잡 세부"""
     # 동치: 누른 시각 퍼짐, 레인별 늦게 누르는 경향, 양손 중 먼저 나가는 손
     spreads, lane_off, lr, sizes_ = [], defaultdict(list), [], []
     for g in groups:
@@ -1369,7 +1360,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         s["d"], s["z"] = _cmp(s, rest_h)
         s["rest"] = rest_h
         hold[k] = s
+    return chord, hold, jack, stair, trill
 
+
+def _an_flow(E, H, N, allst, hold, tags, win):
+    """analyze 구역: 곡 흐름·실수 직후·연속 상관·밀도 효과"""
     # 곡 흐름: 3등분 / 처음 40노트 / 실수 직후 / 연속 노트 오차 상관
     third = []
     if len(H) >= 90:
@@ -1398,7 +1393,8 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
     if len(H) >= 100:
         res = []
         for x in H:
-            t0 = next((t for t in ("jack", "trill", "stair", "chord3", "chord2", "hold", "stream", "single")
+            t0 = next((t for t in ("jack", "trill", "laser", "stair", "pillstream", "pill", "dstair", "chord3", "chord2",
+                                   "hold", "stream", "single")
                        if t in x["tags"]), None)
             mu = tags[t0]["mean"] if t0 and tags[t0]["n"] >= 10 else allst["mean"]
             res.append((x["t"], x["e"] - mu))
@@ -1424,7 +1420,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
         d = np.array([x["nps"] for x in H])
         if d.std() > 1.0:
             slope = float(np.polyfit(d, E, 1)[0])
+    return ac1, infl, post, slope, start, third
 
+
+def _an_keys(H, N, dw_pairs, key2ch, keys):
+    """analyze 구역: 키 입력(빈 누름·채터)·누름 시간"""
     # 키 입력: 남는 누름(빈 누름), 채터
     gkeys = set(key2ch)
     t0, t1 = N[0]["t"] - 300.0, N[-1]["t"] + 300.0
@@ -1445,7 +1445,8 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
 
     # 밀도 효과를 패턴별로 나눠서 (빽빽한 구간이 연타·트릴 투성이라 생긴 차이인지, 밀도 자체 때문인지)
     def prim(x):
-        for t in ("jack", "trill", "stair", "chord3", "chord2", "hold", "side", "trigger", "long", "stream", "single"):
+        for t in ("jack", "trill", "laser", "stair", "pillstream", "pill", "dstair", "chord3", "chord2", "hold", "side",
+                  "trigger", "long", "stream", "single"):
             if t in x["tags"]:
                 return t
         return "etc"
@@ -1466,7 +1467,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
              "n_pairs": len(dw_pairs), "fast_ratio_med": float(np.median(fast_r)) if fast_r else None,
              "long_frac": (float(np.mean([r >= DWELL_LONG for g, r, b in dw_pairs])) if dw_pairs else None),
              "cmp": _dwell_stats(dw_pairs)}
+    return chat, chat_k, dens_strat, dwell, extra, kd
 
+
+def _an_beats(N, grid):
+    """analyze 구역: 박자 요약"""
     # 박자 요약 (보고서 머리말용)
     bl = [beat_at(grid, x["t"]) for x in N]
     okb = [round(b) for b, sc in bl if b is not None and sc >= GRID_MIN_SCORE]
@@ -1480,7 +1485,11 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
             jv[x.get("jack_nv") or "기타"].append(x.get("jack_gap", 0.0))
     gridsum = {"ok": len(okb) / max(1, len(N)), "bpms": [b for b, _ in bpm_main],
                "jack": sorted(((k, len(v), float(np.mean(v))) for k, v in jv.items()), key=lambda r: -r[1])}
+    return bpm_main, gridsum
 
+
+def _an_shape(H, N, allst, drrr_ids, is_fast, runs, stairs, trills):
+    """analyze 구역: 패턴 모양(진입·몰아침·순서·뭉개짐)"""
     # 패턴 모양: 계단·트릴·그 밖의 폭타 덩어리마다 진입·몰아침·순서·뭉개짐
     def other_pred(cur, nx):
         gi, x = nx
@@ -1510,14 +1519,140 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
     t_first = N[0]["t"]
     notes = [{"t": x["t"] - t_first, "ch": x["ch"], "e": x["e"], "hand": x["hand"], "tags": x["tags"],
               "jp": x.get("jack_pos", 0), "sd": x.get("stair_dir", 0), "gs": x.get("gsize", 1), "hs": x.get("hold_same_hand"),
-              "nv": note_value(x.get("beat_p"))} for x in N]
+              "nv": note_value(x.get("beat_p")), "er": x.get("e_raw", x["e"]), "bp": x.get("beat_p"),
+              "fp": bool(x.get("fast_p")), "fn": bool(x.get("fast_n"))} for x in N]
+    return notes, shape, t_first
+
+
+def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
+    """arrs: [(도달 시각, 채널, 롱노트?)] (신뢰도 1 이상, 이 곡 레인 수)
+    hits: {(채널, round(도달,2)): 화면 기준 오차}  (짝지어진 것)
+    keys: [(시각, 키, 누름?)], vch: [변속 시각]
+    js_calib: 판정 타이밍 + 영점 보정 (판정 기준 오차 = 화면 기준 + 이 값)
+    반환: 보고서 dict (조언 만들기의 입력)"""
+    win = float(win if win is not None else (cfg or {}).get("window_ms", 125.0 / 3.0))
+    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
+    key2ch = {}
+    for ch, ks in km.items():
+        for k in ([ks] if isinstance(ks, str) else ks):
+            key2ch[str(k)] = ch
+
+    # 노트 목록
+    N = []
+    for t, ch, lg in arrs:
+        es = hits.get((ch, round(t, 2)))
+        N.append({"t": t, "ch": ch, "long": lg, "hit": es is not None,
+                  "e": (es + js_calib) if es is not None else None,
+                  "press": (t + es) if es is not None else None,
+                  "hand": hand_of(mode, ch, cfg), "tags": set()})
+    if len(N) < 30:
+        return None
+    nl = LANES_OF.get(mode, 6)
+
+    # 동시치기 묶음
+    groups, cur = [], [N[0]]
+    for nt in N[1:]:
+        if nt["t"] - cur[0]["t"] <= CHORD_TOL:
+            cur.append(nt)
+        else:
+            groups.append(cur)
+            cur = [nt]
+    groups.append(cur)
+    gt = [g[0]["t"] for g in groups]
+    if grid is None:                 # (시험용으로 정답 격자를 넣을 수 있게)
+        grid = beat_grid(gt)
+
+    def beats(gap, t):
+        bpm, sc = beat_at(grid, t)
+        if bpm is None or sc < GRID_MIN_SCORE or gap >= 1e8:
+            return None
+        return gap / (60000.0 / bpm)
+
+    # 곡의 주 BPM (박자 격자가 맞은 노트들에서 가장 많이 나온 BPM): 격자를 못 찾은 곳(변속 직후·곡 끝)에서
+    # 16분·32분을 가를 때 '임의의 ms' 대신 이 BPM의 음표 길이로 판단
+    bc_ = defaultdict(int)
+    for t_ in gt:
+        b_, sc_ = beat_at(grid, t_)
+        if b_ is not None and sc_ >= GRID_MIN_SCORE:
+            bc_[round(b_)] += 1
+    main_bpm = max(bc_.items(), key=lambda kv: kv[1])[0] if bc_ else None
+
+    def beats_m(gap, t):
+        """beats()와 같지만, 그 자리 격자가 없으면 곡의 주 BPM으로 (둘 다 없으면 None)"""
+        b_ = beats(gap, t)
+        if b_ is None and main_bpm:
+            b_ = gap / (60000.0 / main_bpm)
+        return b_
+
+    def is_fast(gap, t):
+        b = beats(gap, t)
+        return (b <= FAST_BEAT or gap <= FAST_MS) if b is not None else gap <= FAST_GAP
+    for gi, g in enumerate(groups):
+        main = [x for x in g if x["ch"].startswith("L")]
+        gp = gt[gi] - gt[gi - 1] if gi > 0 else 1e9
+        gn = gt[gi + 1] - gt[gi] if gi + 1 < len(groups) else 1e9
+        for x in g:
+            x["gi"], x["gsize"], x["gap_p"], x["gap_n"] = gi, len(main), gp, gn
+            x["beat_p"] = beats(gp, gt[gi])
+            x["fast_p"], x["fast_n"] = is_fast(gp, gt[gi]), is_fast(gn, gt[gi])
+            if x["ch"] in ("SL", "SR"):
+                x["tags"].add("side")
+            elif x["ch"] in ("TL", "TR"):
+                x["tags"].add("trigger")
+            if x["long"]:
+                x["tags"].add("long")
+
+    # 동치 패턴(이어지는 동시치기) 붙이기
+    _an_chords(beats, beats_m, groups, gt)
+
+    # 같은 레인 연타 붙이기
+    _an_jacks(N, beats, beats_m)
+
+    # 트릴·레이저·계단 찾기
+    is16, lane, runs, stairs, trills = _an_trills(N, beats_m, groups, mode)
+    # 드르륵·고속 계단 붙이기
+    drrr_ids, stairs = _an_drrr(beats, beats_m, groups, gt, lane, stairs)
+
+    # 왕복 계단·대계단·겹계단·알약·즈레·축 붙이기
+    _an_others(beats, drrr_ids, groups, gt, is16, is_fast, lane, nl, runs)
+
+    # 복잡한 박자 찾기
+    _an_mixed(N, grid, main_bpm)
+
+    # 롱잡·키 누름 시간·밀도
+    dw_pairs, hi_d = _an_holds(N, key2ch, keys)
+
+    # 변속 직후·단타·패턴 우선순위·폭타
+    special = _an_finish_tags(N, groups, gt, is16, vch)
+
+    # 전체·패턴별 통계
+    E, H, allst, base, base_name, tags = _an_stats(N, special, win)
+
+    # 레인·손 치우침
+    hands, lane_bias, lanes = _an_lanes(H, N, allst, cfg, mode)
+
+    # 동치·트릴·연타·계단·롱잡 세부
+    chord, hold, jack, stair, trill = _an_detail(H, N, allst, groups, lane_bias, nl, trills)
+
+    # 곡 흐름·실수 직후·연속 상관·밀도 효과
+    ac1, infl, post, slope, start, third = _an_flow(E, H, N, allst, hold, tags, win)
+
+    # 키 입력(빈 누름·채터)·누름 시간
+    chat, chat_k, dens_strat, dwell, extra, kd = _an_keys(H, N, dw_pairs, key2ch, keys)
+
+    # 박자 요약
+    bpm_main, gridsum = _an_beats(N, grid)
+
+    # 패턴 모양(진입·몰아침·순서·뭉개짐)
+    notes, shape, t_first = _an_shape(H, N, allst, drrr_ids, is_fast, runs, stairs, trills)
     return {"notes": notes, "game": None,
             "mode": mode, "win": win, "n": len(N), "hit": len(H), "all": allst, "base": base, "base_name": base_name,
             "tags": tags, "lanes": lanes, "hands": hands, "chord": chord, "trill": trill, "jack": jack,
             "stair": stair, "hold": hold, "third": third, "start": start, "post": post, "ac1": ac1, "dwell": dwell,
             "slope": slope, "dens_hi": hi_d, "dens_strat": dens_strat, "infl": infl, "extra": extra, "chatter": chat, "chatter_keys": dict(chat_k), "presses": len(kd),
             "dur": (N[-1]["t"] - N[0]["t"]) / 1000.0, "n_bpm": len(vch), "grid": gridsum, "rescued": 0,
-            "shape": shape, "t0": t_first}
+            "shape": shape, "t0": t_first,
+            "beat_ms": (60000.0 / main_bpm) if main_bpm else (60000.0 / bpm_main[0][0] if bpm_main else None)}
 
 
 # ------------------------------------------------------------------ 조언 만들기
@@ -1531,15 +1666,27 @@ class _Spans(list):
     pred = None
 
 
-def spans(rep, pred, bad, top=3, gap=3000.0):
-    """pred(노트)에 해당하면서 bad(노트)인 노트가 몰린 곡 구간 (첫 노트 기준 시간) 상위 몇 개"""
-    r = _Spans(spans_t([x["t"] for x in rep.get("notes", []) if pred(x) and bad(x)], top, gap))
+def bar_ms(rep):
+    """1마디(4박) 길이 ms — 곡의 주 BPM 기준 (박자를 못 찾은 곡은 3초)"""
+    b = (rep or {}).get("beat_ms")
+    return 4.0 * b if b else 3000.0
+
+
+def _raw(x):
+    """평균 비교용으로 눌러 둔 오차 대신 원래 오차를 쓴 노트 (튄 노트를 셀 때)"""
+    return x if "er" not in x or x["e"] is None else dict(x, e=x["er"])
+
+
+def spans(rep, pred, bad, top=None, gap=None):
+    """pred(노트)에 해당하면서 bad(노트)인 노트가 몰린 곡 구간 (첫 노트 기준 시간) — 1마디 안에 이어지면 한 구간"""
+    r = _Spans(spans_t([x["t"] for x in rep.get("notes", []) if pred(x) and bad(_raw(x))], top,
+                       gap if gap is not None else bar_ms(rep)))
     r.pred = pred
     return r
 
 
-def spans_t(ts, top=3, gap=3000.0):
-    """시각 목록(첫 노트 기준 ms) → 몰린 구간 상위 몇 개"""
+def spans_t(ts, top=None, gap=3000.0):
+    """시각 목록(첫 노트 기준 ms) → 몰린 구간 (3개 이상 몰린 곳 모두, 없으면 2개 몰린 첫 곳)"""
     ts = sorted(ts)
     if not ts:
         return []
@@ -1555,7 +1702,7 @@ def spans_t(ts, top=3, gap=3000.0):
     grp = big if big else [g for g in grp if len(g) >= 2][:1]
     grp.sort(key=lambda g: -len(g))
     out = []
-    for g in sorted(grp[:top], key=lambda g: g[0]):
+    for g in sorted(grp if top is None else grp[:top], key=lambda g: g[0]):
         out.append("%s~%s (%d개)" % (mmss(g[0]), mmss(g[-1]), len(g)) if g[-1] - g[0] >= 1000 else
                    "%s 부근 (%d개)" % (mmss(g[0]), len(g)))
     return out
@@ -1567,147 +1714,242 @@ def _adv(rid, score, title, where, wrong, lack, todo, goal, src, kind="fix", met
             "metric": metric, "_pred": getattr(spans_, "pred", None)}
 
 
-# 패턴별 오답 문장: (부족한 점, [지침들])
-PAT_TEXT = {
-    "single": {
-        "late": ("노트가 드문 곳에서 박자를 미리 예측하지 않고, 노트가 판정선에 온 걸 '보고 나서' 누르고 있어요.",
-                 ["드문 노트일수록 음악 박자를 속으로 세고, 박자에 맞춰 누르세요.",
-                  "노트를 기다리지 말고, 판정선에 닿는 '순간'을 예상해서 같이 누르세요.",
-                  "가끔 화면보다 자기 키음을 들어 보세요. 키음이 박자에 붙는지 귀로 확인할 수 있어요."]),
-        "early": ("노트가 드문 곳에서 기다리지 못하고 앞당겨 누르고 있어요.",
-                  ["드문 노트는 판정선 정중앙에 닿을 때까지 기다렸다가 누르세요.",
-                   "음악 박자에 맞춰 누르면 앞당기는 버릇이 줄어요.",
-                   "배속이 너무 느리면 일찍 치기 쉬워요. 배속이 지나치게 낮지 않은지도 보세요."])},
-    "stream": {
-        "late": ("빠른 흐름을 미리 읽지 못하고 뒤따라가고 있어요.",
-                 ["시선을 판정선보다 조금 위에 고정하고, 흐름을 4~8개 덩어리로 읽으세요.",
-                  "흐름을 '하나씩' 치지 말고 리듬 덩어리로 기억해서 치세요."]),
-        "early": ("흐름이 빨라지면 앞당겨 치고(달리고) 있어요.",
-                  ["빠른 구간일수록 '여유 있게'를 떠올리고 음악 박자에 맞추세요.",
-                   "비슷한 흐름이 나오는 한 단계 쉬운 곡에서 판정선 정중앙을 맞추는 연습을 하세요."])},
-    "chord2": {
-        "late": ("동시에 누를 손 모양을 늦게 잡아서 망설이고 있어요.",
-                 ["동치가 보이면 미리 두 손가락을 키 위에 올려 두고 '한 번에' 내리세요."]),
-        "early": ("동치를 판정선에 닿기 전에 덮치듯 누르고 있어요.",
-                  ["동치도 판정선 정중앙에 닿는 순간에 누르세요.",
-                   "동치는 보통 음악의 강한 박(킥·스네어)에 있어요. 그 소리에 맞추세요."])},
-    "chord3": {
-        "late": ("손가락을 많이 쓰는 동치에서 준비가 늦어요.",
-                 ["큰 동치는 손 모양을 미리 잡고 손 전체로 한 번에 누르세요."]),
-        "early": ("큰 동치에서 서둘러 덮치고 있어요.",
-                  ["큰 동치일수록 손 전체를 판정선에 닿는 순간에 내리세요.",
-                   "강한 박 소리에 맞춰 누르세요."])},
-    "jack": {
-        "late": ("같은 키를 다시 누를 때 손가락이 늦게 떨어져요(끝까지 꾹 누르거나 힘이 들어감).",
-                 ["키를 바닥까지 세게 누르지 말고, 작동점 근처에서 가볍게 튕기세요. 세게 쳐도 빨라지지 않아요.",
-                  "손가락은 살짝 세우고 손등 힘은 빼세요. 빠른 연타는 손목을 살짝 들고 떨듯이 치면 손가락이 빨리 돌아와요.",
-                  "연타 구간만 따로, 느린 곡에서 일정한 간격으로 연습하세요."]),
-        "early": ("연타를 박자 없이 뭉개서(마구) 누르고 있어요.",
-                  ["연타 개수와 박자를 소리로 세면서 치세요.",
-                   "뭉개서 넘기는 버릇은 읽는 습관까지 망쳐요. 칠 수 있는 속도의 곡에서 정확히 치세요."])},
-    "trill": {
-        "late": ("두 손가락이 고르게 번갈아 나가지 못하고 한쪽이 늦게 따라와요.",
-                 ["느린 템포에서 두 손가락을 '똑같은 간격'으로 번갈아 치는 연습부터 하세요.",
-                  "아래 손별·레인별 오답도 같이 보세요."]),
-        "early": ("트릴이 점점 빨라지고(달리고) 있어요.",
-                  ["트릴은 손이 리듬을 만들어 달리기 쉬워요. 음악 박자에 맞춰 일정하게 치세요."])},
-    "drrr": {
-        "late": ("드르륵을 손가락 하나씩 따로 누르려다 뒤로 밀려요.",
-                 ["드르륵은 손가락을 하나씩 누르지 말고, 손을 굴리듯(롤) 한 동작으로 쓸어내리세요.",
-                  "드르륵의 첫 노트만 박자에 정확히 맞추고, 나머지는 손 굴림에 맡기세요.",
-                  "느린 배속·연습 모드에서 드르륵 모양을 손에 익힌 뒤 원래 속도로 올리세요."]),
-        "early": ("드르륵을 일찍 시작해서 첫 노트부터 앞당겨져요.",
-                  ["드르륵 첫 노트를 판정선 정중앙에 맞추고 굴리기 시작하세요.",
-                   "드르륵이 보인다고 서두르지 말고 음악의 그 박에 맞추세요."])},
-    "stair": {
-        "late": ("손가락 순서가 한 박씩 밀리고 있어요.",
-                 ["계단은 대부분 박자감 문제예요. 박 단위로 나눠 세면서 치세요.",
-                  "계단 순서(예: 1-2-3-4)를 느린 속도에서 '일정한 간격·정확한 순서'로 연습하세요."]),
-        "early": ("계단을 한 번에 쓸어내리듯 굴려서 앞당기고 있어요.",
-                  ["손가락 하나하나가 따로 박자를 맞추도록 천천히 연습하세요."])},
-    "long": {
-        "late": ("롱노트를 '잡는' 동작이 단타보다 느려요.", ["롱노트 머리도 단타처럼 판정선에 닿는 순간에 누르세요."]),
-        "early": ("롱노트를 미리 잡고 있어요.", ["롱노트 머리도 판정선 정중앙에 닿을 때 누르세요."])},
-    "hold": {
-        "late": ("롱노트를 잡고 있는 동안 손에 힘이 들어가 다른 손가락이 늦게 나가요.",
-                 ["롱노트를 잡은 손가락은 '가볍게 걸쳐 두기'만 하고, 나머지 손가락은 평소처럼 튕기세요.",
-                  "롱노트 잡고 치는 구간만 느린 속도로 따로 연습해 손가락을 따로 쓰는 감각을 익히세요."]),
-        "early": ("롱노트를 잡은 채 다른 노트를 서둘러 앞당겨 치고 있어요.",
-                  ["롱노트를 잡고 있어도 박자는 그대로예요. 음악에 맞춰 기다렸다가 치세요."])},
-    "side": {
-        "late": ("엄지(사이드)는 덜 쓰여서 늦게 나가요.",
-                 ["사이드가 많은 곡을 골라 엄지만 박자에 맞추는 연습을 하세요."]),
-        "early": ("사이드를 미리 누르고 있어요.", ["사이드도 판정선 정중앙에 닿을 때 누르세요."])},
-    "trigger": {
-        "late": ("트리거 키에 손이 늦게 가요.", ["트리거가 많은 곡에서 트리거만 박자에 맞추는 연습을 하세요."]),
-        "early": ("트리거를 미리 누르고 있어요.", ["트리거도 판정선 정중앙에 맞추세요."])},
-    "trill1h": {
-        "late": ("한 손 안에서 두 손가락이 고르게 번갈아 나가지 못해요.",
-                 ["한손 트릴은 손목을 살짝 굴리듯 치면 손가락 힘이 덜 들어요. 느린 템포에서 같은 간격부터."]),
-        "early": ("한손 트릴이 점점 빨라져요(달림).", ["한손 트릴도 음악 박자에 맞춰 일정하게 치세요."])},
-    "trill2h": {
-        "late": ("양손 트릴에서 한 손이 늦게 따라와요.",
-                 ["양손을 번갈아 '하나-둘'로 세며 같은 간격으로 치세요. 늦는 손만 따로 연습하면 좋아요."]),
-        "early": ("양손 트릴이 점점 빨라져요(달림).", ["양손 트릴도 음악 박자에 맞춰 일정하게 치세요."])},
-    "fstair": {
-        "late": ("빠른 계단에서 손가락 순서를 따라가지 못하고 밀려요.",
-                 ["고속 계단은 손가락 하나하나가 아니라 손 전체를 굴리는 느낌으로, 느린 곡에서 순서부터 익히세요."]),
-        "early": ("빠른 계단을 한 번에 쓸어서 앞당겨요.",
-                  ["고속 계단도 첫 노트와 끝 노트를 박자에 맞추세요. 쓸어 버리면 앞뒤가 갈라져요."])},
-    "bigstair": {
-        "late": ("끝에서 끝까지 가는 큰 계단에서 손을 넘기는 곳(양손 사이)이 밀려요.",
-                 ["대계단은 왼손 → 오른손으로 넘어가는 곳을 따로 연습하세요."]),
-        "early": ("큰 계단을 한 번에 쓸어 앞당겨요.", ["대계단도 노트 하나하나 박자를 지키세요."])},
-    "spiral": {
-        "late": ("계단이 꺾일 때 손이 방향을 바꾸느라 밀려요.",
-                 ["꺾이는 노트를 '끝'이 아니라 다음 계단의 첫 노트로 생각하고 박자를 이어 가세요.",
-                  "꺾이는 계단만 느린 곡에서 일정한 간격으로 연습하세요."]),
-        "early": ("꺾이는 계단을 한 번에 쓸어서 앞당겨요.",
-                  ["꺾이는 곳에서도 손가락 하나하나 박자를 지키세요."])},
-    "turn": {
-        "late": ("계단이 꺾이는 노트(방향을 바꾸는 손가락)에서 멈칫해요.",
-                 ["꺾이는 노트 바로 앞에서 손을 미리 돌려 두세요.",
-                  "계단을 1-2-3-4-3-2-1처럼 소리 내 세면서 꺾이는 곳도 같은 간격으로 치세요."]),
-        "early": ("계단이 꺾이는 노트를 서둘러 눌러요.",
-                  ["꺾이는 노트도 판정선 정중앙에 닿을 때 누르세요."])},
-    "dstair": {
-        "late": ("동치로 된 계단에서 손 모양을 바꾸는 게 늦어요.",
-                 ["이중 계단은 두 손가락을 한 덩어리로 옮긴다고 생각하고, 느린 곡에서 손 모양 바꾸기부터 연습하세요."]),
-        "early": ("이중 계단을 앞당겨 쓸어 버려요.",
-                  ["동치 하나하나를 박자에 맞춰 내리세요."])},
-    "zure": {
-        "late": ("붙어 오는 두 노트 중 뒤 노트가 늦어요(두 노트를 따로 처리하느라 밀림).",
-                 ["즈레는 '따-닥' 한 동작으로, 두 번째 손가락을 바로 이어 내리세요."]),
-        "early": ("붙어 오는 두 노트를 동시치기로 뭉개요(앙미츠).",
-                  ["두 노트 사이 간격을 느린 곡에서 소리로 확인하며 끊어 치세요(가치오시)."])},
-    "axis": {
-        "late": ("축(계속 나오는 레인)을 치는 손가락이 지쳐 늦어져요.",
-                 ["축 손가락은 힘을 빼고 가볍게 튕기고, 나머지 손가락과 따로 놀게 연습하세요."]),
-        "early": ("축 레인을 박자보다 앞당겨 눌러요.",
-                  ["축은 다른 노트 사이에서 박자를 지키는 기준이에요. 소리에 맞추세요."])},
-    "mixed": {
-        "late": ("양손이 다른 리듬을 칠 때 한 손이 다른 손 리듬에 끌려가요.",
-                 ["양손을 따로 한 손씩 연습한 뒤 합치세요. 한 손은 소리로, 다른 손은 화면으로 잡으면 덜 엉켜요."]),
-        "early": ("양손이 다른 리듬을 칠 때 서둘러요.",
-                  ["두 리듬을 각각 소리로 세면서 천천히 맞춰 보세요."])},
-    "bpm": {
-        "late": ("속도가 바뀐 뒤 새 박자에 늦게 적응해요.",
-                 ["변속 지점을 미리 외우고, 바뀐 박자를 소리로 먼저 잡으세요. 화면 속도보다 음악이 더 믿을 만해요."]),
-        "early": ("변속 직후 서두르고 있어요.", ["변속 지점에서 새 박자를 귀로 먼저 잡고 치세요."])},
-}
-PAT_SRC = {"single": ["react_read", "visual", "arca_sound", "dc_speed"], "stream": ["react_read", "rush", "arca_gaze", "bms_jose"],
-           "chord2": ["chord", "iidx_yoko"], "chord3": ["chord", "iidx_yoko"], "jack": ["oh_4k", "dc_skill2", "dc_finger", "iidx_jack"],
-           "trill": ["sdvx_phys", "rush"], "stair": ["sdvx_phys", "dc_skill2"],
-           "long": ["oh_4k"], "hold": ["oh_4k", "bimanual"], "side": ["sdvx_phys"], "trigger": ["sdvx_phys"], "bpm": ["phase", "visual"],
-           "trill1h": ["sdvx_phys", "rush"], "trill2h": ["bimanual", "sdvx_phys"],
-           "fstair": ["sdvx_phys", "dc_skill2"], "drrr": ["sdvx_phys", "dc_skill2"], "bigstair": ["sdvx_phys", "bimanual"],
-           "spiral": ["sdvx_phys", "dc_skill2"], "turn": ["sdvx_phys", "dc_skill2"], "dstair": ["chord", "sdvx_phys"],
-           "zure": ["sdvx_phys", "chord"], "axis": ["oh_4k", "sdvx_phys"],
-           "mixed": ["bimanual"]}
 # 패턴별 오답에는 '그 패턴만 따로 연습'(BMS 테마별 연습·4/5/6키 난이도표) 근거를 같이 붙인다
 for _k in PAT_SRC:
     if _k != "bpm":
         PAT_SRC[_k] = PAT_SRC[_k] + ["bms_uya", "bms_dmrv"]
+
+
+# ------------------------------------------------------------------ 튄 노트(100% 밖) 몰림 — 평균은 안 움직여도 몇 개씩 크게 튀는 버릇
+def _binom_sf(k, n, p):
+    """이항분포 P(X >= k) — n번 중 확률 p인 일이 k번 이상 일어날 확률"""
+    if k <= 0:
+        return 1.0
+    if k > n or p <= 0.0:
+        return 0.0
+    if p >= 1.0:
+        return 1.0
+    lp, lq = math.log(p), math.log1p(-p)
+    lc = math.lgamma(n + 1)
+    return min(1.0, sum(math.exp(lc - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * lp + (n - i) * lq)
+                        for i in range(k, n + 1)))
+
+
+def _pois_sf(k, lam):
+    """포아송 P(X >= k)"""
+    if k <= 0:
+        return 1.0
+    if lam <= 0.0:
+        return 0.0
+    return max(0.0, 1.0 - sum(math.exp(-lam + i * math.log(lam) - math.lgamma(i + 1)) for i in range(k)))
+
+
+SIG_ALPHA = 0.05   # 여러 곳을 한꺼번에 볼 때 전체에서 우연히 하나라도 걸릴 확률 (본페로니로 나눔)
+
+OUT_CTX = {"rest": "쉼(1박 이상) 뒤 첫 노트", "run_in": "빠른 덩어리 첫 노트", "run_out": "빠른 덩어리 마지막 노트"}
+
+
+def _out_keys(x):
+    """튄 노트를 나눠 볼 칸: 패턴 / 레인 / 손 / 자리(쉼 뒤·덩어리 처음·끝)"""
+    ks = [("pat", _note_pat(x)[1]), ("lane", x["ch"])]
+    if x.get("hand") in ("왼손", "오른손", "가운데"):
+        ks.append(("hand", x["hand"]))
+    bp = x.get("bp")
+    if bp is not None and bp >= 1.0:
+        ks.append(("ctx", "rest"))
+    if x.get("fn") and not x.get("fp"):
+        ks.append(("ctx", "run_in"))
+    if x.get("fp") and not x.get("fn"):
+        ks.append(("ctx", "run_out"))
+    return ks
+
+
+def out_counts(rep):
+    """칸마다 (튄 노트 수, 친 노트 수) + 전체 (튄 노트, 친 노트) — 곡 기록에도 남겨 여러 곡을 합쳐 봄"""
+    win = float(rep["win"])
+    H = [x for x in rep.get("notes") or [] if x.get("er", x["e"]) is not None]
+    O = [x for x in H if abs(x.get("er", x["e"])) > win]
+    cnt = defaultdict(lambda: [0, 0])
+    for x in H:
+        for k in _out_keys(x):
+            cnt[k][1] += 1
+    for x in O:
+        for k in _out_keys(x):
+            cnt[k][0] += 1
+    return dict(cnt), len(O), len(H), O
+
+
+def _batchim(w):
+    """단어 끝 받침 있나 (조사 고르기용) — 끝의 '(…)'는 빼고 봄"""
+    w = re.sub(r"\s*\([^)]*\)\s*$", "", w or "").strip()
+    if not w:
+        return False
+    c = w[-1]
+    if "가" <= c <= "힣":
+        return (ord(c) - 0xAC00) % 28 != 0
+    if c.isdigit():
+        return c in "013678"
+    return False
+
+
+def _j(w, a, b):
+    """받침 있으면 a, 없으면 b를 붙임 (예: _j('왼손', '은', '는'))"""
+    return w + (a if _batchim(w) else b)
+
+
+def out_name(k, mode=None, cfg=None):
+    f, v = k
+    if f == "pat":
+        return next((nm for _, nm, key in SEC_PAT if key == v), "단타(패턴 밖 노트)" if v == "single" else v)
+    if f == "lane":
+        try:
+            return lane_label(mode, v, cfg)
+        except Exception:
+            return v
+    if f == "ctx":
+        return OUT_CTX.get(v, v)
+    return v
+
+
+def out_groups(rep):
+    """100% 밖으로 나간 노트가 어느 칸에 곡 전체 비율보다 우연으론 보기 어려울 만큼 몰렸나 (이항 검정, 칸 수로 본페로니)"""
+    cnt, nO, nH, O = out_counts(rep)
+    if nO < 2 or nH < 30:
+        return []
+    M = max(1, sum(1 for v in cnt.values() if v[1] > 0))
+    res = []
+    for k, (ko, nn) in cnt.items():
+        if ko < 2 or nn <= 0 or nn >= nH:
+            continue
+        p0 = nn / nH
+        pv = _binom_sf(ko, nO, p0)
+        if pv < SIG_ALPHA / M:
+            res.append({"key": k, "k": ko, "n": nn, "exp": p0 * nO, "p": pv, "nO": nO,
+                        "notes": [x for x in O if k in _out_keys(x)]})
+    # 레인 몰림이 같은 손 몰림 안에 들어가면 손 항목에 '특히 그 레인'으로 붙임
+    hands = {g["key"][1]: g for g in res if g["key"][0] == "hand"}
+    keep = []
+    for g in res:
+        if g["key"][0] == "lane":
+            hs = [x["hand"] for x in g["notes"]]
+            h0 = max(set(hs), key=hs.count) if hs else None
+            if h0 in hands and all(h == h0 for h in hs):
+                hands[h0].setdefault("sub", []).append(g)
+                continue
+        keep.append(g)
+    keep.sort(key=lambda g: -(g["k"] - g["exp"]))
+    # 튄 노트가 앞서 적은 몰림에 전부 들어 있으면 같은 이야기라 뺌 (예: '사이드' 안의 '왼쪽 사이드')
+    res2 = []
+    for g in keep:
+        ids = {id(x) for x in g["notes"]}
+        if any(ids <= {id(x) for x in h["notes"]} for h in res2):
+            continue
+        res2.append(g)
+    return res2
+
+
+def _out_dir(xs):
+    nf = sum(1 for x in xs if x["er"] < 0)
+    ns = len(xs) - nf
+    return ("early" if nf >= 2 * max(1, ns) else "late" if ns >= 2 * max(1, nf) else "spread"), nf, ns
+
+
+def _out_text(g, mode, cfg):
+    """튄 노트 몰림 → (제목, 부족한 점, 지침들, 근거)"""
+    f, v = g["key"]
+    d_, nf, ns = _out_dir(g["notes"])
+    nm = out_name(g["key"], mode, cfg)
+    dtxt = {"early": "주로 FAST로", "late": "주로 SLOW로", "spread": "FAST·SLOW 양쪽으로"}[d_]
+    title = "%s에서 %s 크게 튐" % (nm, dtxt)
+    src = []
+    if f == "pat":
+        pt = PAT_TEXT.get(v) or PAT_TEXT["single"]
+        if d_ == "spread":
+            lack = "이 패턴에서 평균은 괜찮지만 가끔 손이 따라가지 못하고 크게 빗나가요. 패턴을 확실히 읽지 못한 채 치는 순간이 있어요."
+            todo = ["이 패턴이 나오는 구간만 연습 모드에서 느린 속도로 따로 반복해, 매번 같은 손 배치로 치세요.",
+                    (pt.get("late") or pt.get("early"))[1][0]]
+        else:
+            lack, todo = pt.get(d_) or pt.get("late")
+            todo = list(todo)[:2]
+        src = PAT_SRC.get(v) or []
+    elif f == "ctx":
+        tx = _OUT_CTX_TEXT[v]
+        lack, todo = tx.get(d_) or (
+            "이 자리에서 박자를 놓쳐 앞뒤로 크게 빗나가요.", tx["early"][1][:1] + tx["late"][1][:1])
+        todo = list(todo)
+    else:
+        who = nm if f == "hand" else "이 레인"
+        side = {"early": "먼저 나가요", "late": "늦게 나가요", "spread": "앞뒤로 빗나가요"}[d_]
+        lack = "평균은 다른 노트와 비슷한데, %s 손가락이 가끔 크게 %s. 패턴보다 그 손가락 자체가 불안한 거예요." % (who, side)
+        todo = ["%s 노트만 의식해서 치는 연습을 하세요. 쉬운 곡에서 그 손가락만 판정선 정중앙을 노리세요." % who,
+                "그 레인 키가 걸리거나 덜 눌리지 않는지, 손가락 위치가 키 가운데인지도 확인하세요."]
+    return title, lack, todo, src
+
+
+def out_items(rep, cfg=None):
+    """튄 노트 몰림 → 오답 항목 (판정 손해 = 곡 전체 비율보다 더 나간 개수)"""
+    out = []
+    mode = rep["mode"]
+    for g in out_groups(rep):
+        title, lack, todo, src = _out_text(g, mode, cfg)
+        d_, nf, ns = _out_dir(g["notes"])
+        far = max(g["notes"], key=lambda x: abs(x["er"]))["er"]
+        nm = out_name(g["key"], mode, cfg)
+        sub = ""
+        if g.get("sub"):
+            sub = " 특히 " + ", ".join("%s %d개" % (out_name(s_["key"], mode, cfg), s_["k"]) for s_ in g["sub"]) + "."
+        wrong = ("100%% 밖으로 나간 노트 %d개 중 %d개가 %s. %s 친 노트의 %.0f%%라 곡 전체와 같은 비율이면 %.1f개였을 거예요 "
+                 "(우연히 이만큼 몰릴 확률 %s). FAST %d · SLOW %d, 가장 크게 %s ms.%s"
+                 % (g["nO"], g["k"], _j(nm, "이에요", "예요"), _j(nm, "은", "는"), g["n"] / max(1, rep["hit"]) * 100, g["exp"],
+                    ("%.1f%%" % (g["p"] * 100)) if g["p"] >= 0.001 else "0.1% 미만", nf, ns, fmt(far), sub))
+        ts = sorted(set(mmss(x["t"]) for x in g["notes"]))
+        ex = g["k"] - g["exp"]
+        it = _adv("out_%s_%s" % g["key"], ex, title, nm, wrong, lack, todo,
+                  "%s에서 100%% 밖 %d개 이하" % (nm, max(1, int(math.ceil(g["exp"])))), src, "fix", metric=g["k"],
+                  spans_=ts)
+        it["cost"] = (round(ex, 1), round(ex, 1))
+        it["_outs"] = [x["t"] for x in g["notes"]]
+        out.append(it)
+    return out
+
+
+def pooled_out(hist, mode, cur=(), last=10):
+    """최근 같은 모드 곡들의 튄 노트 칸별 개수를 합쳐 다시 검정 (곡 하나로는 2~3개뿐이라 안 잡히던 몰림)"""
+    H = [h for h in hist if h.get("mode") == mode and h.get("oc")][-last:]
+    if len(H) < 3:
+        return []
+    K, E, S = defaultdict(int), defaultdict(float), defaultdict(int)
+    for h in H:
+        nO, nH = h.get("oc_n", [0, 0])
+        if nO <= 0 or nH <= 0:
+            continue
+        for ks, (ko, nn) in h["oc"].items():
+            K[ks] += ko
+            E[ks] += nn * nO / nH
+            S[ks] += 1
+    M = max(1, len(K))
+    res = []
+    for ks, ko in K.items():
+        if S[ks] < 3 or ko < 3 or ks in cur:
+            continue
+        pv = _pois_sf(ko, E[ks])
+        if pv < SIG_ALPHA / M:
+            res.append((ks, ko, E[ks], S[ks], pv))
+    res.sort(key=lambda r: -(r[1] - r[2]))
+    return res
+
+
+class _Pool(list):
+    """여러 곡 합친 결과 (평균 차이) + .out (튄 노트 몰림)"""
+    out = ()
+
+
+def miss_trust(rep):
+    """분석기 놓침을 믿어도 되는지: 게임 결과 BREAK와 비교 (None = 결과 없음, False = 분석기 놓침이 BREAK의 2배 넘게 많음
+    → 화면 효과 등을 노트로 잘못 본 가짜 노트가 섞였다는 뜻)"""
+    g = rep.get("game")
+    brk = int(g[11]) if g and len(g) > 11 else int(g[2]) if g and len(g) == 3 else None
+    return None if brk is None else (rep["all"]["miss"] <= max(3, 2 * brk))
 
 
 def advise(rep, cfg=None):
@@ -1722,10 +1964,9 @@ def advise(rep, cfg=None):
     dev = win * 0.4            # 이 정도 넘게 벗어난 노트를 '틀린 노트'로 보고 구간을 찾는다
     IF = rep.get("infl", 1.0)  # 오차가 물결처럼 이어지는 만큼 확실성을 낮춤
 
-    # 놓침을 믿어도 되는지: 게임 결과(BREAK)와 비교
     g = rep.get("game")
     brk = int(g[11]) if g and len(g) > 11 else int(g[2]) if g and len(g) == 3 else None
-    miss_ok = None if brk is None else (a["miss"] <= max(3, 2 * brk))
+    miss_ok = miss_trust(rep)
     miss_note = "" if miss_ok else " (분석기 놓침에는 노트를 잘못 본 경우가 섞일 수 있어요)"
 
     def where_tag(tag, k):
@@ -2136,7 +2377,7 @@ def advise(rep, cfg=None):
 
     def where_of(sh, keys_=None):
         ws = [w - t0 for k, v in sh["tr"].items() if keys_ is None or k in keys_ for w in v["where"]]
-        return spans_t(ws, 3, 3000.0)
+        return spans_t(ws, None, bar_ms(rep))
 
     def excess(obs, exp):
         return obs >= max(3, exp + 3.0 * math.sqrt(max(exp, 0.3)) + 1.0)
@@ -2320,6 +2561,10 @@ def advise(rep, cfg=None):
         out.append(_adv("good_pat", 2, "흔들리지 않는 패턴: " + ", ".join(good), "",
                         "나머지 노트와 평균·흔들림 차이가 거의 없어요.", "", ["지금처럼 유지하세요."], "", [], "good"))
 
+    try:
+        out.extend(out_items(rep, cfg))
+    except Exception:
+        pass
     out = _dedupe(out)
     _tier(out, rep)
     out.sort(key=lambda x: ({"fix": 0, "deep": 1}.get(x["kind"], 2),
@@ -2328,24 +2573,41 @@ def advise(rep, cfg=None):
 
 
 # ------------------------------------------------------------------ 그래프 아래 패턴 띠
-BAND_ROWS = [("폭타", ("stream",), "#4a6fa5"), ("고속계단", ("stair", "spiral"), "#8a6fd1"),
+# 패턴 분류 띠: 노트마다 대표 패턴 하나(_note_pat)로 한 줄에만 들어감 (어느 패턴에도 안 든 노트는 줄 없음)
+# (복잡박자는 다른 패턴 위에 겹쳐 붙는 표시라 따로 한 줄)
+BAND_ROWS = [("폭타", ("stream",), "#4a6fa5"), ("계단", ("stair", "dstair"), "#8a6fd1"),
              ("드르륵", ("drrr",), "#d06a3a"),
-             ("트릴", ("trill",), "#3fa7a0"), ("연타", ("jack",), "#c98b2b"),
+             ("트릴", ("trill",), "#3fa7a0"), ("레이저", ("laser",), "#2f8f8a"), ("연타", ("jack",), "#c98b2b"),
+             ("알약", ("pill", "pillstream"), "#b0662e"),
              ("동치", ("chord2", "chord3"), "#6b8f3a"),
-             ("즈레", ("zure",), "#c2557a"), ("롱잡", ("hold",), "#5f7d8c"), ("혼합", ("mixed",), "#9a8f3a")]
+             ("즈레", ("zure",), "#c2557a"), ("롱잡", ("hold",), "#5f7d8c"), ("롱노트", ("long",), "#4f6470"),
+             ("트리거", ("trigger",), "#7a6a9c"), ("사이드", ("side",), "#6c7a4a"),
+             ("복잡박자", ("mixed",), "#9a8f3a")]
+BAND_OVERLAY = ("mixed",)
 
 
-def pattern_bands(rep, w0, fs, gap=1200.0, min_notes=4):
-    """곡 흐름 그래프 아래 띠: 패턴마다 그 패턴이 나온 구간과 그 패턴에서 FAST/SLOW 범위(fs) 밖으로 친 노트.
-    w0 = 그래프 가로축 0초의 시각(ms). 반환 [{"name", "color", "spans": [(초, 초)], "outs": [(초, 오차 또는 None)],
-    "n", "mean", "sd"}] — 이 곡에 나온 패턴만."""
+class _Bands(list):
+    """패턴 띠 줄들 + .secs (점수를 많이 잃은 구간, 그래프 초) + .fs"""
+    secs = ()
+    fs = 0.0
+
+
+def pattern_bands(rep, w0, fs, gap=None, min_notes=1):
+    """곡 흐름 그래프 아래 띠: 패턴마다 그 패턴이 나온 구간. 노트는 대표 패턴 한 줄에만 들어가요.
+    구간은 1마디 안에 이어지면 하나. w0 = 그래프 가로축 0초의 시각(ms).
+    반환 [{"name", "color", "spans": [(초, 초)]}] — 이 곡에 나온 패턴만. .secs = 점수를 많이 잃은 구간 [(초, 초)]."""
+    res = _Bands()
     if not rep or not rep.get("notes"):
-        return []
+        return res
     t0 = float(rep.get("t0", 0.0))
-    out = []
+    gap = float(gap) if gap is not None else bar_ms(rep)
+    res.fs = float(fs)
     for name, tg, col in BAND_ROWS:
-        xs = [x for x in rep["notes"] if set(tg) & x["tags"]]
-        if len(xs) < 3:
+        if tg[0] in BAND_OVERLAY:
+            xs = [x for x in rep["notes"] if set(tg) & x["tags"]]
+        else:
+            xs = [x for x in rep["notes"] if _note_pat(x)[1] in tg]
+        if not xs:
             continue
         ts = sorted((t0 + x["t"] - w0) / 1000.0 for x in xs)
         spans_, a, b, k = [], ts[0], ts[0], 1
@@ -2360,12 +2622,12 @@ def pattern_bands(rep, w0, fs, gap=1200.0, min_notes=4):
             spans_.append((a, b))
         if not spans_:
             continue
-        es = [x["e"] for x in xs if x["e"] is not None]
-        st = _stats(es) if es else {"mean": 0.0, "sd": 0.0}
-        outs = [((t0 + x["t"] - w0) / 1000.0, x["e"]) for x in xs if x["e"] is None or abs(x["e"]) > fs]
-        out.append({"name": name, "color": col, "spans": spans_, "outs": outs, "n": len(xs),
-                    "mean": st["mean"], "sd": st["sd"]})
-    return out
+        res.append({"name": name, "color": col, "spans": spans_})
+    try:
+        res.secs = [((t0 + s_["t0"] - w0) / 1000.0, (t0 + s_["t1"] - w0) / 1000.0) for s_ in loss_sections(rep)]
+    except Exception:
+        res.secs = []
+    return res
 
 
 TIER_MAIN = 2.0     # 노멀(지금 판정)에서 이 버릇 때문에 100% 밖으로 나간 노트가 이만큼 넘으면 본 오답
@@ -2419,9 +2681,12 @@ def _tier(out, rep):
     hw = float(rep.get("hard_win") or w / 2.0)
 
     def is_out(y, ww):
-        return y["e"] is None or abs(y["e"]) > ww
+        e_ = y.get("er", y["e"])
+        return e_ is None or abs(e_) > ww
 
     for x in out:
+        if x["id"].startswith("out_"):
+            continue                          # 튄 노트 몰림은 이미 '더 나간 개수'로 셈
         x["cost"] = None
         if x["kind"] != "fix":
             continue
@@ -2589,9 +2854,14 @@ def _mname(k, d, mode=None, cfg=None):
 
 def pooled(hist, mode, cur_flags=(), last=10):
     """같은 모드 최근 곡들을 합쳐 다시 검정: 곡 하나로는 노트가 적어 확실하지 않던 버릇을 찾는다"""
+    res = _Pool()
+    try:
+        res.out = pooled_out(hist, mode)
+    except Exception:
+        res.out = []
     H = [h for h in hist if h.get("mode") == mode and h.get("ms")][-last:]
     if len(H) < 3:
-        return []
+        return res
     acc = defaultdict(list)
     for h in H:
         for k, v in h["ms"].items():
@@ -2608,7 +2878,8 @@ def pooled(hist, mode, cur_flags=(), last=10):
         if abs(d) >= 3.0 and abs(d) / se >= 3.5:
             out.append((k, d, se, n, len(vs)))
     out.sort(key=lambda x: -abs(x[1]) / x[2])
-    return out
+    res.extend(out)
+    return res
 
 
 # ------------------------------------------------------------------ 기록 (곡별 요약) — 오답 다시 보기용
@@ -2644,6 +2915,7 @@ def _game_nb(g):
 
 def summary(rep, adv, judge="normal", start_t=None):
     T = rep["tags"]
+    oc = out_counts(rep)
     return {"when": time.strftime("%Y-%m-%d %H:%M"), "ts": time.time(), "mode": rep["mode"], "judge": judge,
             "start": start_t, "n": rep["n"], "mean": round(rep["all"]["mean"], 2), "sd": round(rep["all"]["sd"], 2),
             "out": round(rep["all"]["out"], 4), "miss": rep["all"]["miss"],
@@ -2651,6 +2923,8 @@ def summary(rep, adv, judge="normal", start_t=None):
                      for t in TAG_ORDER if T[t]["n_all"] > 0},
             "flags": [x["id"] for x in adv if x["kind"] in ("fix", "deep")][:12],
             "ms": measures(rep),
+            "oc": {"%s|%s" % k: v for k, v in oc[0].items()},
+            "oc_n": [oc[1], oc[2]],
             "fx": {x["id"]: [x["title"], x["metric"], x["goal"]] for x in adv if x["kind"] in ("fix", "deep")}}
 
 
@@ -2753,66 +3027,14 @@ def trend_advice(hist, mode=None):
     return out, H
 
 
-GENERAL_TIPS = [
-    ("판정 연습 곡 고르기",
-     "판정 연습은 정확도 95~99%가 나오는 곡(자기 레벨보다 1~2단계 낮은 곡)에서. 90% 초반이 나오는 곡은 처리력 연습용이에요. "
-     "한 곡 반복과 여러 곡 돌리기는 섞어서 하세요.",
-     ["dc_basic", "dc_setup", "dc_speed", "dc_lowlv", "dc_rotate"]),
-    ("귀로 확인하기",
-     "가끔 화면 말고 자기 키음이 음악 박자에 붙는지 들어 보세요. 소리를 끄고 흥얼거리며 친 걸 녹음해 들어 보는 방법도 있어요.",
-     ["arca_sound", "arca_hum"]),
-    ("인디케이터는 가끔 끄고 쳐 보세요",
-     "매 노트 결과를 보여주는 피드백에 계속 기대면 실제 감각이 덜 자라요. 가끔 끄고 친 뒤 곡이 끝나고 이 오답노트를 보세요.",
-     ["guidance"]),
-    ("나눠서, 꾸준히",
-     "같은 시간이면 하루에 몰아서 길게보다 여러 날 나눠서 하는 편이 실력이 잘 남아요. 연습 뒤 잠도 손 기억을 굳히는 데 도움이 된다는 연구가 많아요.",
-     ["spacing", "sleep"]),
-    ("설정은 한 번 정하면 그대로",
-     "배속·영점은 패턴마다 바꾸지 말고 한 값으로 꾸준히. 특정 패턴에서만 치우치는 건 설정이 아니라 습관 문제예요.",
-     ["etterna", "sdvx_early", "arca_early", "iidx_judge"]),
-    ("판정은 쉬운 곡으로 맞추고, 정하면 몸을 맞추기",
-     "영점·판정은 노트 수가 적당한 쉬운 곡(풀콤이 여유 있는 곡) 기준으로 맞추세요. 빽빽한 곡은 노트를 줍느라 시선이 올라가 FAST가 늘고, "
-     "거기에 맞춰 옮기면 쉬운 곡에서 반대로 어긋나요. FAST/SLOW 비율은 참고만 하고, 한 번 정하면 그날 컨디션·곡마다 바꾸지 말고 "
-     "시선·배속으로 몸을 맞추세요. 자동으로 맞춰 주는 값을 그대로 믿지 말고 내 감각과 함께 보세요.",
-     ["iidx_judge", "iidx_fasttrap", "lr2_setup"]),
-    ("FAST/SLOW는 그날 상태도 알려줘요",
-     "집중이 잘 되는 날은 FAST 쪽, 지치거나 졸리거나 시선이 너무 아래면 SLOW 쪽으로 쏠리기 쉬워요. 그날만 SLOW가 많으면 설정보다 휴식이 먼저예요.",
-     ["iidx_cond", "iidx_slow"]),
-    ("시선은 한 곳에",
-     "숙련자는 화면 한 지점에 시선을 고정하고 쳐요. 노트가 0.4~0.6초쯤 보이는 배속이 무난하고, 패턴을 눈으로 쫓아가면 실수가 연쇄로 터져요. "
-     "가리개(레인 커버)도 도움이 돼요. 배속은 버틸 수 있는 한계보다 조금 느리게 정해 두면 보는 힘이 늘어요.",
-     ["gaze", "arca_gaze", "lane_cover", "iidx_yoko", "iidx_slow", "bms_hstk"]),
-    ("녹화해서 돌려 보기",
-     "연타를 너무 세게 누르는 버릇 같은 건 감각만으로는 알아채기 어려워요. 가끔 플레이를 녹화해 느리게 돌려 보고, "
-     "연습할 땐 그날 과제와 칠 곡을 미리 정해 두세요.",
-     ["iidx_deliberate", "bms_elma"]),
-    ("가끔은 좁은 판정으로",
-     "가끔 게임 판정을 하드로 바꿔 쉬운 곡을 치면 대충 치는 버릇이 줄어요. BMS를 한다면 4·5·6키 난이도표에서 약한 패턴 곡만 골라 연습할 수 있어요.",
-     ["bms_tight", "bms_uya", "bms_dmrv"]),
-    ("같은 곡은 하루 두 번까지, 며칠 치면 하루 쉬기",
-     "같은 곡을 계속 반복하면 얻는 게 줄어요. 여러 곡을 돌리고, 하루 1.5~2시간 안에서, 2~3일 치면 하루 쉬세요. "
-     "같은 종류(예: 강한 연타)만 매일 하지 말고 날마다 나누세요.",
-     ["bms_elma", "bms_hstk", "bms_jose"]),
-    ("PC 설정 먼저",
-     "VSync·G-Sync 끄기, 프레임 제한 해제, 오디오 버퍼 낮게. 판정·출력 설정은 영점 맞출 때 말고는 건드리지 마세요.",
-     ["dc_setup", "lr2_setup"]),
-    ("손 모양",
-     "손가락은 살짝 세우고 손등 힘은 빼세요. 너무 힘을 빼면 오히려 늦게 눌려요. 중간 속도에선 손목 힘을 완전히 빼고, "
-     "빠른 곡에서만 위치를 잡을 만큼 힘을 주세요.",
-     ["dc_finger", "iidx_relax"]),
-    ("손이 아프면 멈추기",
-     "손목이 타는 느낌이면 쉬고 풀어 주고, 저리거나 아프면 그날은 그만하세요. 1~2시간마다 일어나 몇 분 움직이세요. "
-     "팔꿈치를 너무 낮추고 손목만 꺾어 치면 건초염 위험이 있어요.",
-     ["health", "oh_4k", "bms_elma", "bms_uya"]),
-]
-
-
 # ------------------------------------------------------------------ 오답노트 글
 # 점수를 많이 잃은 구간 (v0.6.2): 구간마다 '그 구간을 만든 패턴' 기준으로 오답노트
-SEC_PAT = [("trill", "트릴", "trill"), ("drrr", "드르륵", "drrr"), ("stair", "고속 계단", "stair"),
-           ("spiral", "고속 계단", "stair"), ("stream", "폭타", "stream"), ("jack", "연타", "jack"),
+SEC_PAT = [("laser", "레이저", "laser"), ("trill", "트릴", "trill"), ("drrr", "드르륵", "drrr"),
+           ("pillstream", "알약폭타", "pillstream"), ("pill", "알약", "pill"), ("dstair", "겹계단", "dstair"),
+           ("bigstair", "대계단", "stair"), ("spiral", "왕복 계단", "stair"), ("stair", "고속 계단", "stair"),
+           ("stream", "폭타", "stream"), ("jack", "연타", "jack"),
            ("zure", "즈레", "zure"), ("chord3", "3개 이상 동치", "chord3"), ("chord2", "동치", "chord2"),
-           ("hold", "롱노트 잡은 채 치기", "hold"), ("trigger", "트리거", "trigger"), ("side", "사이드", "side"),
+           ("hold", "롱잡", "hold"), ("trigger", "트리거", "trigger"), ("side", "사이드", "side"),
            ("long", "롱노트 시작", "long")]
 
 
@@ -2823,47 +3045,57 @@ def _note_pat(x):
     return "단타(패턴 밖 노트)", "single"
 
 
-def loss_sections(rep, top=3, win_s=6.0):
-    """곡에서 점수를 가장 많이 잃은 구간(최대 top개, 겹치지 않게)과 그 구간의 주된 패턴·치우침.
-    점수 손해 = 노트마다 (1 - 판정 %) — 100% 밖으로 나간 단계만큼, 놓친 노트는 1개 몫."""
+def loss_sections(rep):
+    """100% 밖·놓친 노트가 곡 전체 비율보다 우연으론 보기 어려울 만큼 몰린 구간 모두 (개수 제한 없음, 손해 큰 순서).
+    1마디(4박) 창마다 이항 검정 → 곡 마디 수로 본페로니. 걸린 창이 겹치거나 1마디 안에 이어지면 한 구간.
+    점수 손해 = 노트마다 (1 - 판정 %) — 원래 오차 기준, 놓친 노트는 1개 몫."""
     from .analysis import grade_levels, GRADE_PTS
     notes = rep.get("notes") or []
     if len(notes) < 30:
         return []
     win = float(rep["win"])
     pts = np.asarray(GRADE_PTS)
+    miss_w = 0.0 if miss_trust(rep) is False else 1.0    # 놓침을 못 믿는 곡은 놓침을 손해로 세지 않음 (가짜 노트)
     loss = []
     for x in notes:
-        if x["e"] is None:
-            loss.append(1.0)
-        else:
-            loss.append(float(1.0 - pts[int(grade_levels([x["e"]], win)[0])]))
+        e_ = x.get("er", x["e"])
+        loss.append(miss_w if e_ is None else float(1.0 - pts[int(grade_levels([e_], win)[0])]))
     loss = np.asarray(loss)
     ts = np.asarray([x["t"] for x in notes], float)
     total = float(loss.sum())
-    if total <= 0:
+    badv = loss > 0
+    nb = int(badv.sum())
+    if total <= 0 or nb < 2:
         return []
-    W = win_s * 1000.0
-    cand = []
-    for i in range(len(notes)):
-        if loss[i] <= 0:
-            continue
-        j = np.searchsorted(ts, ts[i] + W)
-        cand.append((float(loss[i:j].sum()), i, j))
-    cand.sort(key=lambda c: -c[0])
+    p0 = nb / len(notes)
+    W = bar_ms(rep)
+    M = max(1.0, (ts[-1] - ts[0]) / W)
+    hitbad = np.asarray([x.get("er", x["e"]) is not None for x in notes]) & badv
+    win_ = []
+    for i in np.nonzero(badv)[0]:
+        j = int(np.searchsorted(ts, ts[i] + W))
+        k = int(badv[i:j].sum())
+        if k >= 2 and _binom_sf(k, j - i, p0) < SIG_ALPHA / M:
+            win_.append([int(i), j])
+    merged = []
+    for i, j in win_:
+        if merged and ts[i] - ts[merged[-1][1] - 1] <= W:
+            merged[-1][1] = max(merged[-1][1], j)
+        else:
+            merged.append([i, j])
     picked = []
-    hitloss = np.where(np.asarray([x["e"] is not None for x in notes]), loss, 0.0)
-    for sc, i, j in cand:
-        if sc < max(0.5, 0.08 * total) or len(picked) >= top:
-            break
-        if float(hitloss[i:j].sum()) < 0.5:          # 놓친 노트(분석기가 못 본 것일 수도)만으로 된 구간은 뺌
+    for i, j in merged:
+        bi = [k for k in range(i, j) if badv[k]]
+        i, j = bi[0], bi[-1] + 1
+        if not hitbad[i:j].any():                    # 놓친 노트(분석기가 못 본 것일 수도)만으로 된 구간은 뺌
             continue
-        if any(not (ts[j - 1] < ts[a] or ts[i] > ts[b - 1]) for _, a, b in picked):
-            continue
-        picked.append((sc, i, j))
+        picked.append((float(loss[i:j].sum()), i, j))
     out = []
     pp = 1_000_000.0 / max(1, rep.get("n", len(notes)))
     mu_all = float(rep["all"]["mean"])
+    out = _Secs(out)
+    out.p0 = p0 * 100
+    out.miss_off = miss_w == 0.0
     for sc, i, j in sorted(picked, key=lambda c: -c[0]):
         idx = [k for k in range(i, j)]
         bad = [k for k in idx if loss[k] > 0]
@@ -2881,10 +3113,10 @@ def loss_sections(rep, top=3, win_s=6.0):
         sub = [notes[k] for k in idx if _note_pat(notes[k])[0] == pname and notes[k]["e"] is not None]
         es = np.asarray([x["e"] for x in sub], float) if sub else np.asarray([0.0])
         mu, sd = float(np.mean(es)), float(np.std(es))
-        nout = sum(1 for k in idx if notes[k]["e"] is not None and abs(notes[k]["e"]) > win)
+        nout = sum(1 for k in idx if notes[k]["e"] is not None and abs(notes[k].get("er", notes[k]["e"])) > win)
         nmiss = sum(1 for k in idx if notes[k]["e"] is None)
-        nf = sum(1 for x in sub if x["e"] < -win)
-        ns = sum(1 for x in sub if x["e"] > win)
+        nf = sum(1 for x in sub if x.get("er", x["e"]) < -win)
+        ns = sum(1 for x in sub if x.get("er", x["e"]) > win)
         # 어느 손·레인이 더 틀렸나 (그 패턴 노트 중에서)
         hand = defaultdict(list)
         for x in sub:
@@ -2907,6 +3139,11 @@ def loss_sections(rep, top=3, win_s=6.0):
                     "others": [(nm_, v / sc) for nm_, v in others[:2] if v / sc >= 0.15],
                     "notes": [notes[k] for k in idx]})
     return out
+
+
+class _Secs(list):
+    p0 = 0.0
+    miss_off = False
 
 
 def _runs_of(xs, gap=300.0):
@@ -3070,13 +3307,17 @@ def _section_detail(sec_notes, key, rep):
     return lines, pick, extra
 
 
-def _section_lines(rep):
+def _section_lines(rep, secs=None):
     L = []
-    secs = loss_sections(rep)
+    if secs is None:
+        secs = loss_sections(rep)
     if not secs:
         return L
     L.append(("h", "점수를 많이 잃은 구간 (구간마다 그 구간을 만든 패턴 기준)"))
-    L.append(("dim", "점수 손해 = 노트마다 100%에서 깎인 만큼(놓친 노트는 1개 몫)을 점수로 바꾼 값. 6초 단위로 가장 많이 잃은 곳부터."))
+    L.append(("dim", "1마디 안에 100%% 밖·놓친 노트가 곡 전체 비율(%.1f%%)보다 우연으론 보기 어려울 만큼 몰린 곳을 모두, 손해 큰 순서로. "
+                     "점수 손해 = 노트마다 100%%에서 깎인 만큼(놓친 노트는 1개 몫)을 점수로 바꾼 값." % secs.p0))
+    if getattr(secs, "miss_off", False):
+        L.append(("dim", "분석기 놓침이 게임 BREAK보다 훨씬 많아서(화면 효과를 노트로 잘못 본 가짜 노트가 섞임) 놓침은 빼고 친 노트만으로 찾았어요."))
     for k, s_ in enumerate(secs):
         when = ("%s~%s" % (mmss(s_["t0"]), mmss(s_["t1"]))) if s_["t1"] - s_["t0"] >= 1000 else ("%s 부근" % mmss(s_["t0"]))
         L.append(("t", "구간 %d. %s · %s" % (k + 1, when, s_["pat"])))
@@ -3151,17 +3392,24 @@ def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=
         for st, ti, det in rev:
             L.append(("p", "%s  %s — %s" % (mark[st], ti, det)))
 
+    secs = []
     try:
-        L.extend(_section_lines(rep))
+        secs = loss_sections(rep)
+        L.extend(_section_lines(rep, secs))
     except Exception:
         pass
     fixes = [x for x in adv if x["kind"] == "fix"]
     deeps = [x for x in adv if x["kind"] == "deep"]
     w_, hw_ = rep["win"], rep["win"] / 2.0
     L.append(("h", "이번 곡 오답 (100%% 밖 ±%.1f ms로 나간 노트를 만든 버릇, 손해 큰 순서)" % w_))
+    win_ = float(rep["win"])
+    outs = [x for x in rep.get("notes") or [] if x["e"] is not None and abs(x.get("er", x["e"])) > win_]
     if not fixes:
-        L.append(("p", "100%% 밖으로 나간 노트를 눈에 띄게 만든 버릇이 없어요.%s"
-                  % (" 아래 심화에서 더 엄한 판정 기준의 버릇을 보세요." if deeps else "")))
+        if outs:
+            L.append(("p", "100%% 밖으로 나간 노트 %d개가 특정 패턴·레인·손·자리에 몰리지 않았어요. 버릇보다는 그때그때 실수에 가까워요. "
+                           "아래 '흩어진 튄 노트' 위치를 리플레이로 확인해 보세요." % len(outs)))
+        else:
+            L.append(("p", "100%% 밖으로 나간 노트가 없어요.%s" % (" 아래 심화에서 더 엄한 판정 기준의 버릇을 보세요." if deeps else "")))
     for i, x in enumerate(fixes[:8]):
         L.append(("t", "오답 %d. %s" % (i + 1, x["title"])))
         wh = x["where"] + (("  —  " + ", ".join(x["spans"])) if x["spans"] else "")
@@ -3180,6 +3428,19 @@ def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=
             L.append(("dim", "근거: " + " / ".join(SOURCES[s][1] for s in x["src"] if s in SOURCES)))
     if len(fixes) > 8:
         L.append(("dim", "그 밖에 작은 오답 %d개: %s" % (len(fixes) - 8, ", ".join(x["title"] for x in fixes[8:]))))
+    if outs:
+        got = set()
+        for x in fixes:
+            got.update(round(t, 1) for t in x.get("_outs") or ())
+        sp = [(s_["t0"], s_["t1"]) for s_ in secs]
+        rest = [x for x in outs if round(x["t"], 1) not in got and not any(a_ <= x["t"] <= b_ for a_, b_ in sp)]
+        if rest:
+            L.append(("t", "흩어진 튄 노트 %d개 (위 구간·오답에 안 들어간 100%% 밖 노트 전부, 시간 순서)" % len(rest)))
+            L.append(("p", " · ".join("%s %s %s %s" % (mmss(x["t"]), lane_label(rep["mode"], x["ch"], cfg) if cfg else x["ch"],
+                                                      _note_pat(x)[0], fmt(x["er"])) for x in sorted(rest, key=lambda x: x["t"]))))
+            far = [x for x in rest if abs(x["er"]) > win_ * (1 + 0.4 * 10)]
+            if far:
+                L.append(("dim", "이 중 %d개는 BREAK 범위 밖이라, 노트를 잘못 본 게 아니면 분석기가 키 누름을 다른 노트와 짝지었을 수 있어요." % len(far)))
     dz = [x for x in deeps if (x.get("cost") or (0, 0))[1] >= TIER_DEEP]
     dsmall = [x for x in deeps if x not in dz]
     if dz or dsmall:
@@ -3226,6 +3487,27 @@ def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=
                 L.append(("k", "부족한 점", lack))
             for j, t_ in enumerate(todo):
                 L.append(("k", "이렇게 고치기" if j == 0 else "", "%d) %s" % (j + 1, t_)))
+    po = list(getattr(pool, "out", None) or []) if pool is not None else []
+    if po:
+        cur_ = set("%s|%s" % tuple(x["id"][4:].split("_", 1)) for x in fixes if x["id"].startswith("out_"))
+        po = [r for r in po if r[0] not in cur_]
+    if po:
+        L.append(("h", "여러 곡 합쳐 본 튄 노트 몰림"))
+        L.append(("dim", "곡 하나에선 2~3개뿐이라 안 잡혔지만, 최근 같은 모드 곡들을 합치면 100% 밖 노트가 계속 같은 곳에 몰려요."))
+        for ks, ko, ex, ns, pv in po:
+            f_, v_ = ks.split("|", 1)
+            nm = out_name((f_, v_), mode, cfg)
+            L.append(("t", "%s에서 자꾸 크게 튐" % nm))
+            L.append(("k", "무엇이 틀렸나", "최근 %d곡을 합치면 100%% 밖 노트 %d개가 %s에서 나왔어요 (곡마다 같은 비율이었다면 %.1f개)." % (ns, ko, nm, ex)))
+            if f_ == "pat":
+                pt = PAT_TEXT.get(v_) or PAT_TEXT["single"]
+                L.append(("k", "이렇게 고치기", "1) 이 패턴이 나오는 구간만 연습 모드에서 느린 속도로 따로 반복하세요."))
+                L.append(("k", "", "2) " + (pt.get("late") or pt.get("early"))[1][0]))
+            elif f_ == "ctx":
+                tx = _OUT_CTX_TEXT[v_]
+                L.append(("k", "이렇게 고치기", "1) " + tx["early"][1][0]))
+            else:
+                L.append(("k", "이렇게 고치기", "1) %s 노트만 의식해서 치는 연습을 하세요. 키가 걸리거나 덜 눌리지 않는지도 확인하세요." % nm))
     if trend:
         L.append(("h", "최근 기록 흐름"))
         for t, d, c in trend:
@@ -3309,6 +3591,8 @@ def from_session(ses, start=None, end=None):
     arrs = [x for x in arrs if start - 1500 <= x[0] <= end + 500]
     low = [x for x in low if start - 1500 <= x[0] <= end + 500]
     arrs, hits, nres = rescue_arrs(arrs, low, keys, hits, ses.cfg, m)
+    hits, _ = rematch_free(arrs, keys, hits, ses.cfg, m)
+    arrs, hits, _ = fix_side_swap(arrs, keys, hits, ses.cfg, m)
     arrs, hits, _, _ = prune_side_fakes(arrs, keys, hits, ses.cfg, m)
     js_c = float(ses.cfg.get("judge_setting_ms", 0)) + float(ses.cfg.get("calib_ms", 0.0))
     rep = analyze(arrs, hits, keys, vch, ses.cfg, m, js_c)
@@ -3328,6 +3612,8 @@ def from_song(sg, cfg):
     hits = {(str(h[2]), round(h[0], 2)): h[3] for h in sg["hits"]}
     js_c = float(sg.get("js", 0.0)) + float(sg.get("calib", 0.0))
     arrs, hits, nres = rescue_arrs(arrs, sg.get("arrs_low") or [], sg.get("keys") or [], hits, cfg, sg["mode"])
+    hits, _ = rematch_free(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
+    arrs, hits, _ = fix_side_swap(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
     arrs, hits, _, _ = prune_side_fakes(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
     rep = analyze(arrs, hits, sg.get("keys") or [], sg.get("vchg") or [], cfg, sg["mode"], js_c)
     if rep is not None:

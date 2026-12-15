@@ -8,7 +8,6 @@ import sys
 
 from .tracker import DEFAULT_COLORS
 
-CHANNELS = ["L1", "L2", "L3", "L4", "L5", "L6", "TL", "TR", "SL", "SR"]
 MODES = ["4B", "5B", "6B", "8B"]
 
 

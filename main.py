@@ -1,7 +1,6 @@
 """디맥 판정 분석기 - 실행 진입점 (Windows)."""
 import multiprocessing as mp
 import queue
-import sys
 import time
 
 
@@ -167,6 +166,7 @@ def main():
     last_refresh = [0.0]
     rec_sent = [bool(cfg.get("record_save"))]
     cover_sent = [None, 0.0]
+    cap_stage = ["", 0.0]   # 결과 화면용 전체 캡처 단계 (full = dxcam 전체, gdi = GDI) 와 그 시각
     cap_hb = [0.0]          # 캡처 프로세스가 마지막으로 살아 있다고 알린 때           # (마지막으로 캡처에 알린 분석기 창 위치, 알린 시각)
     diag_sent = [bool(cfg.get("diag_8b"))]
 
@@ -287,6 +287,8 @@ def main():
                             "-alpha", float(cfg["ui"].get("alpha", 0.92))))
                     except Exception:
                         pass
+                elif m[0] == "cstage":
+                    cap_stage[0], cap_stage[1] = m[1], time.perf_counter()
                 elif m[0] == "hb":                 # 캡처 프로세스 살아 있음
                     cap_hb[0] = time.perf_counter()
                 elif m[0] == "caphang":            # 캡처 장치가 멈춤 → 캡처를 다시 시작
@@ -362,6 +364,20 @@ def main():
             ses.log("caphang", "proc", 8)
             app.set_status(msg="화면 캡처가 멈춰서 다시 시작했어요.")
             root.after(10, ctrl.restart_capture)
+        # 캡처 프로세스가 오류 메시지도 없이 아예 꺼짐 (2026-12-15 진단용 화면 저장 중 Nihilism 끝에서 실제로 일어남:
+        # 그 뒤로 화면을 못 봐서 두 곡의 결과 화면을 못 읽음) → 종료 코드를 남기고 다시 시작
+        elif pc is not None and cap_hb[0] and nowc - cap_hb[0] > 2.0 and not pc.is_alive() and cap_retry["at"] is None:
+            cap_hb[0] = nowc
+            st_age = round(nowc - cap_stage[1], 2) if cap_stage[1] else None
+            ses.log("capdead", pc.exitcode, cap_stage[0], st_age)      # 어느 단계에서 죽었는지 (full/gdi, 몇 초 전)
+            app.set_status(msg="화면 캡처가 꺼져서 다시 시작했어요 (코드 %s)." % (pc.exitcode,))
+            try:
+                set_capture_exclude(app.root, False)                  # 결과 읽기 중 빼 둔 분석기 창을 되돌림
+            except Exception:
+                pass
+            root.after(10, ctrl.restart_capture)
+            if ses.in_song(gap=120000.0):                              # 곡 끝 결과 화면을 아직 못 읽었으면 새 캡처가 이어서 찾게
+                root.after(2500, lambda: cmd_q.put(("resultwatch",)))
         if nowc - cover_sent[1] > 1.0:                         # 분석기 창 위치를 캡처에 알림 (결과 숫자를 가리는지)
             cover_sent[1] = nowc
             try:

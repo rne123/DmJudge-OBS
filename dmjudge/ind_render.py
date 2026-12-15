@@ -203,9 +203,6 @@ def flash_parts(kind, j, show_lab, show_ms):
     return " ".join(parts)
 
 
-TEXT_FADES = ("end", "mid", "linear")      # FAST/SLOW·ms 글자가 연해지는 방식
-
-
 def text_alpha(f, mode="end"):
     """글자 진하기 (f = 경과 / "ms 글자 초"). end = 끝 30%만 흐려짐(예전 그대로),
     mid = 40% 지나면서부터 서서히, linear = 뜨자마자 일정하게 옅어짐"""
@@ -215,9 +212,6 @@ def text_alpha(f, mode="end"):
     if f < hold:
         return 1.0
     return max(0.0, 1.0 - (f - hold) / (1.0 - hold))
-
-
-FADE_MODES = ("weak", "mid", "strong")      # 인디케이터 선이 연해지는 정도
 
 
 def line_alpha(age, span, mode="weak"):

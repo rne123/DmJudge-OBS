@@ -121,6 +121,8 @@ class NoteTracker:
         self.debug = False
         self.pending = []
         self.last_ids = []
+        self._last_cross = {}  # 채널 → 마지막으로 내보낸 확신 도달 시각 (같은 노트 두 번 잡기 막기)
+        self._last_any = {}    # 채널 → 마지막 도달 시각 (확신도 상관없음, R22 조각 사슬용)
         self._sb = []          # 직전 프레임 덩어리 [(ch, top, bot, 제자리 연속 횟수)]
         self.n_static = 0      # 이번 프레임에서 '화면 고정 그림'으로 뺀 덩어리 수
         self.static_on = True
@@ -477,7 +479,6 @@ class NoteTracker:
         # 도달 판정: S가 (judge_y - p_center)를 지나갔는가
         ev = []
         J = self.g["judge_y"]
-        gap = (t - self.last_obs_t) if self.last_obs_t is not None else 1e9
         # 관측이 끊긴 구간(추정 스크롤)에서 계산된 도달은 보류했다가, 다음 관측으로 검증
         if self.pending:
             if observed:
@@ -513,9 +514,39 @@ class NoteTracker:
         self.notes = [nt for nt in self.notes
                       if not nt.done and t - nt.last_t < self.c["note_ttl_ms"]
                       and not (nt.anchor and nt.p_bot + S_now > self.g["occl_y"] + 5)]
+        # 같은 노트를 두 번 잡은 것: 한 프레임 기존 노트를 덩어리와 못 이으면 덩어리가 새 노트로 등록되고, 짝 잃은 기존
+        # 노트도 예상 위치대로 판정선을 지나 같은 레인에 몇 ms 간격으로 확신 도달이 두 번 나옴. 짝짓기는 이걸 전환 화면
+        # 번쩍임으로 보고 앞뒤 0.3초 모든 레인 노트를 지웠다 (기록 171개 중 45개에서 진짜 노트 수천 개가 플레이 중 빠짐).
+        # → 같은 레인 DUP_MS 안의 두 번째 확신 도달은 확신도 0으로 내보냄 (플레이 중엔 버려지고 기록엔 남음)
+        # R22: 8B 트리거 롱 몸통이 그 반쪽을 덮는 동안(이번 프레임에 TL/TR 덩어리가 가림선까지 이어짐) 몸통이 효과에
+        # 잘린 조각이 7~20ms마다 새 노트로 이어 생긴다. R6는 마지막 '확신' 도달과만 견줘서 확신도 0 조각이 사슬로
+        # 이어지면 25ms 넘은 조각이 확신도 1로 빠져나감 → 덮인 동안엔 바로 앞 도달(확신도 상관없음)과도 DUP_MS로 견줌,
+        # 사슬 세 번째부터만 (첫째·둘째는 몸통 위 진짜 노트인 경우가 많음). 지우지 않고 확신도 0으로 내보냄.
+        cov = None
+        for i, e in enumerate(ev):
+            prev = self._last_any.get(e[0])          # (바로 앞 도달, 그 앞 도달이 사슬이었나)
+            link = prev is not None and abs(e[1] - prev[0]) < self.DUP_MS
+            self._last_any[e[0]] = (e[1], link)
+            if e[2] < 1.0:
+                continue
+            lt = self._last_cross.get(e[0])
+            if lt is not None and abs(e[1] - lt) < self.DUP_MS:
+                ev[i] = (e[0], e[1], 0.0) + tuple(e[3:])
+                continue
+            side = self.COVER.get(e[0])
+            if side is not None and link and prev[1]:   # 사슬 세 번째부터 (첫째·둘째는 진짜 노트일 수 있음)
+                if cov is None:
+                    cov = {b[0] for b in blobs if b[4] and b[0] in ("TL", "TR")}
+                if side in cov:
+                    ev[i] = (e[0], e[1], 0.0) + tuple(e[3:])
+                    continue
+            self._last_cross[e[0]] = e[1]
         self.prev_t = t
         self.last_ids = [e[4] for e in ev]
         return [(e[0], e[1], e[2], e[3]) + ((e[5],) if self.debug else ()) for e in ev]
+
+    COVER = {"L1": "TL", "L2": "TL", "L3": "TL", "L4": "TR", "L5": "TR", "L6": "TR"}   # analysis.Matcher.COVER와 같게 (8B만 TL/TR 덩어리가 있음)
+    DUP_MS = 25.0          # analysis.Matcher.PHANTOM_MS와 같게: 같은 레인에 이보다 가까운 노트는 실제 채보에 없음
 
     FREEZE_MAX_MS = 120.0
 
@@ -555,7 +586,6 @@ class NoteTracker:
             return blobs
         prev = self._sb
         H = self.g["occl_y"] - self.g["top"]
-        top0, occ = self.g["top"], self.g["occl_y"]
         cur, moving = [], 0
         for b in blobs:
             ch, tp, bt, ct, cb = b

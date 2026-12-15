@@ -8,19 +8,14 @@ from collections import defaultdict, deque
 import numpy as np
 
 from .result_ocr import summary as _rsum
-from .analysis import Matcher, summarize, histogram, suggest_zero, fit_zero, judge_score
+from .analysis import Matcher, summarize, histogram, fit_zero, judge_score
 from .config import MODES, mode_channels
 
 LANES_OF = {"4B": 4, "5B": 5, "6B": 6, "8B": 6}
 
 
-
 GAME_MODES = ["프리스타일", "래더", "버서스 매치", "미션"]
 
-
-def group_key(mode, gmode):
-    """영점 그룹 이름: '6B · 프리스타일'"""
-    return "%s · %s" % (mode or "?", gmode or "프리스타일")
 
 def split_songs(hits, gap=6000.0):
     """짝지어진 기록(t, mode, ch, e, conf)을 시간순으로 놓고 gap ms 넘게 끊긴 곳에서 곡을 나눔 (신뢰도 무관)"""
@@ -117,10 +112,9 @@ class Session:
         self.long_ch = {}          # 채널 → 지금 누르고 있는 게 롱노트인지
         self.long_ups = []         # 롱노트를 뗀 시각 (뗄 때 뜨는 LATE는 판단에서 제외)
         self.suggest = None        # (추천 보정값, 어긋난 FAST 수, 어긋난 SLOW 수)
-        self._suggest_t = 0.0
-        self._dismissed = 0
         self.lat = []              # 키 입력 → 인디케이터 표시까지 (ms)
         self.instant = {}          # nid → 키를 누른 순간 예상 도달 기준으로 계산한 기록 (인디케이터용)
+        self._inst_swap = {}       # nid → 8B 사이드↔트리거를 바꿔 짝지은 누르는 순간 기록 (확정 때만 씀)
         self._flashed = set()
         self._garr = []            # '곡 끝' 상태라 캡처가 버린 확실한 도달 [(t, lanes, ch, conf, is_long, nid)]
         self._gkeys = deque(maxlen=256)   # 최근 누른 게임 키 (t, kid) — 버린 도달과 맞춰 곡 시작을 알아냄
@@ -243,33 +237,6 @@ class Session:
                 self.text_links[(best[2], round(best[0] + best[3], 1))] = kind
         self.fs_events = keep
 
-    def _check_mismatch(self, now):
-        """게임은 SLOW(FAST)인데 분석기 기록은 범위 안인 노트가 있으면 보정을 추천"""
-        if now - self._suggest_t < 1000:
-            return
-        self._suggest_t = now
-        if not self.text_links:
-            self.suggest = None
-            return
-        js = float(self.cfg.get("judge_setting_ms", 0))
-        cb = float(self.cfg.get("calib_ms", 0.0))
-        W = float(self.cfg.get("window_ms", 41.6))
-        hs = [h for h in self.all_hits() if h[4] >= 1.0]
-        lab = np.array([{"fast": -1, "slow": 1}.get(self.text_links.get((h[2], round(h[0] + h[3], 1))), 0)
-                        for h in hs])
-        j_raw = np.array([h[3] + js for h in hs])
-        jn = j_raw + cb
-        mf = int(((lab < 0) & (jn >= -W)).sum())       # 게임 FAST인데 분석기는 범위 안
-        ms = int(((lab > 0) & (jn <= W)).sum())        # 게임 SLOW인데 분석기는 범위 안
-        # 양쪽으로 비슷하게 어긋나면 영점 문제가 아니라 짝짓기 오차(롱노트 뗄 때 글자 등)이므로 추천 안 함
-        if mf + ms < 2 or mf + ms <= self._dismissed or (min(mf, ms) > 0 and max(mf, ms) < 2 * min(mf, ms)):
-            self.suggest = None
-            return
-        b = suggest_zero(j_raw, lab, W)
-        if b is None or abs(b - cb) < 0.5:
-            self.suggest = None
-            return
-        self.suggest = (b, mf, ms)
 
     def apply_suggestion(self):
         if self.suggest is not None:
@@ -1044,14 +1011,19 @@ class Session:
         st = [s for s in getattr(self, "_starts", []) if hits and hits[0][0] < s < hits[-1][0]]
         # 재시작이 판정선 사라짐 없이 바로 이어지면 시작 표시가 안 남으므로, 2.5초 넘게 끊긴 곳도 후보로
         st += [b[0] for a, b in zip(hits, hits[1:]) if b[0] - a[0] > 2500.0]
-        if tot <= 0 or not st or 0.85 * tot <= len(hits) <= 1.10 * tot:     # 노트 수가 맞으면 그대로
+        if tot <= 0 or not st:
             return hits
+        off = not (0.85 * tot <= len(hits) <= 1.10 * tot)
         def err(n):
             return abs(np.log(max(n, 1) / tot))
         best, best_e = hits, err(len(hits))
         for s0 in st:
             hs = [h for h in hits if h[0] >= s0 - 1500.0]
-            if len(hs) >= 100 and err(len(hs)) < best_e - 0.05:
+            if len(hs) < 100:
+                continue
+            # 노트 수가 크게 어긋났거나(예: PUPA 4판), 앞부분이 곡 처음과 똑같이 시작하는 버린 판이면
+            # (결투장 8B: 10초 치고 재시작 → +9.7%라 10% 안이어서 안 잘리던 것)
+            if (off and err(len(hs)) < best_e - 0.05) or (err(len(hs)) <= best_e and _is_restart(hits, s0)):
                 best, best_e = hs, err(len(hs))
         if best is not hits:
             self.log("cut", round(best[0][0], 2), len(hits), len(best), tot)
@@ -1212,15 +1184,42 @@ class Session:
             if d < bd or (d == bd and best is not None and ta < cand[best]):
                 best, bd = nid, d
         if best is None:
-            return
+            # 8B: 이 키 채널에 노트가 없으면, 사이드↔트리거가 바뀌어 잡힌 반대쪽 노트(SWAP_MS 안)인지 본다
+            # (Matcher._swap_press와 같은 규칙. 곡이 끝나야 고치던 것을 누르는 순간 인디케이터에 바로 반영)
+            alt = mt.SIDE_SWAP.get(ch) if m == "8B" else None
+            if alt is None:
+                return
+            ac = {nid: tp for nid, (pch, tp) in self.pred.get(lanes, {}).items() if pch == alt}
+            for a in mt.arrivals.get(alt, []):
+                if a[4] is not None and a[1] >= 1.0:
+                    ac[a[4]] = a[0]
+            for nid, ta in ac.items():
+                if nid in taken:
+                    continue
+                d = abs(t - (ta + c))
+                if d <= mt.SWAP_MS and d < bd:
+                    best, bd = nid, d
+            if best is None:
+                return
+            cand, nch = ac, alt
+        else:
+            nch = ch
         ta = cand[best]
+        if nch != ch:
+            # 바꿔 짝지은 예상은 따로 둔다: 그 노트 채널 키를 나중에 누르면 그쪽이 평소처럼 이 노트를 가져가게
+            # (확정 때 Matcher가 실제로 바꿔 짝지었을 때만 이 기록으로 FAST/SLOW 글자를 띄움)
+            self._inst_swap[best] = (ta, m, ch, t - ta, 1.0, t)
+            if len(self._inst_swap) > 300:
+                self._inst_swap = dict(list(self._inst_swap.items())[-100:])
+            self.log("instsw", ch, best, round(t - (ta + c), 1))
+            return
         self.instant[best] = (ta, m, ch, t - ta, 1.0, t)
         self.last_instant_t = t
         self.long_ch[ch] = best in self._long_nids or any(
-            a[4] == best and a[2] for a in mt.arrivals.get(ch, []))
+            a[4] == best and a[2] for a in mt.arrivals.get(nch, []))
         j = t - (ta + c)
         fs = self.fs_range()
-        from_arrival = any(a[4] == best and a[1] >= 1.0 for a in mt.arrivals.get(ch, []))
+        from_arrival = any(a[4] == best and a[1] >= 1.0 for a in mt.arrivals.get(nch, []))
         reliable = from_arrival or best in self.pred_ok.get(lanes, ())
         self.log("inst", ch, best, round(j, 1), int(from_arrival), int(reliable))
         self._inst_rel[best] = reliable
@@ -1463,6 +1462,8 @@ class Session:
                 if nid is not None:
                     iv = self.instant.get(nid)
                     pt = press_of.get(nid)
+                    if (iv is None or pt is None or abs(iv[5] - pt) >= 3.0) and nid in self._inst_swap:
+                        iv = self._inst_swap.pop(nid)      # 8B 사이드↔트리거 바꿔 짝지은 노트
                     if (iv is None or iv[1] != m or pt is None or abs(iv[5] - pt) >= 3.0
                             or abs((iv[3] - c) - ev[3]) > 15.0):
                         self._flashed.add(nid)
@@ -1504,6 +1505,8 @@ class Session:
         # 오래된 즉시 기록 정리
         if self.instant:
             self.instant = {k: v for k, v in self.instant.items() if now - v[5] < 6000}
+            if self._inst_swap:
+                self._inst_swap = {k: v for k, v in self._inst_swap.items() if now - v[5] < 6000}
         if len(self._flashed) > 2000:
             self._flashed = set(list(self._flashed)[-500:])
         if len(self._suspect) > 2000:
@@ -1719,17 +1722,6 @@ class Session:
             return hits
         return [(h[0], h[1], h[2], h[3] - dd, h[4]) if dd else h for h, dd in zip(hits, d)]
 
-    def song_e(self):
-        """게임 결과 보정용 '방금 친 곡': 진행 중인 곡 기록이 충분하면 그것, 아니면 마지막으로 끝난 곡"""
-        m = self.active_mode()
-        if m is not None:
-            e = np.array([h[3] for h in self._seg_hits(m) if h[4] >= 1.0], dtype=float)
-            if len(e) >= 100:
-                return e
-        return self.last_song
-
-    def raw_e(self):
-        return np.array([h[3] for h in self.all_hits() if h[4] >= 1.0], dtype=float)
 
     def export_raw(self, path):
         """진단용: 키 입력 / 노트 도달 / 게임 글자 원본 + 설정 요약"""
@@ -1851,6 +1843,26 @@ class SongView:
         return np.array([h[3] - c for h in self.s["hits"]])
 
 
+def _lane_seq(hs, k=16):
+    """앞에서부터 k개 노트의 레인 순서 (동시치기 묶음 안은 레인 이름순 — 같은 박자 노트의 잡힌 순서 차이 무시)"""
+    out, grp, t0 = [], [], None
+    for h in hs[:k]:
+        if t0 is not None and h[0] - t0 >= Matcher.PHANTOM_MS:
+            out += sorted(grp)
+            grp = []
+        if not grp:
+            t0 = h[0]
+        grp.append(str(h[2]))
+    return out + sorted(grp)
+
+
+def _is_restart(hs, s0):
+    """s0 앞부분이 버린 판인지: 재시작하면 곡 처음부터 다시 나오므로 앞부분과 s0 뒤가 같은 레인 순서로 시작한다"""
+    a = [h for h in hs if h[0] < s0 - 1500.0]
+    b = [h for h in hs if h[0] >= s0 - 1500.0]
+    return len(a) >= 16 and len(b) >= 16 and _lane_seq(a) == _lane_seq(b)
+
+
 def _trim_song(sg, starts):
     """기록 보기용: 곡 하나에 결과 화면 판정 합계보다 노트가 훨씬 많으면(재시작이 몇 초 만에 이어져 묶임)
     곡 시작 지점(기록에 남은 곡 시작 · 2.5초 넘게 끊긴 곳)마다 '거기서부터 노트 수'를 합계와 비교해 가장 맞는 곳부터만 남긴다"""
@@ -1859,20 +1871,24 @@ def _trim_song(sg, starts):
     if not r or len(hits) < 100:
         return
     tot = sum(int(v) for v in r)
-    if tot <= 0 or 0.85 * tot <= len(hits) <= 1.10 * tot:
+    if tot <= 0:
         return
     ts = [h[0] for h in hits]
     cand = [x for x in starts if ts[0] < x < ts[-1]]
     cand += [b for a, b in zip(ts, ts[1:]) if b - a > 2500.0]
     if not cand:
         return
+    off = not (0.85 * tot <= len(hits) <= 1.10 * tot)
     import math as _m
     def err(n):
         return abs(_m.log(max(n, 1) / tot))
     best, best_e = None, err(len(hits))
     for c in cand:
         n = sum(1 for t in ts if t >= c - 1500.0)
-        if n >= 100 and err(n) < best_e - 0.05:
+        if n < 100:
+            continue
+        # 노트 수가 크게 어긋났거나, 앞부분이 같은 곡 처음과 똑같이 시작하는 버린 판이면 (+9.7%처럼 10% 안이어도)
+        if (off and err(n) < best_e - 0.05) or (err(n) <= best_e and _is_restart(hits, c)):
             best, best_e = c - 1500.0, err(n)
     if best is None:
         return

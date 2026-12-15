@@ -24,8 +24,6 @@ import numpy as np
 from . import songs
 from .result_ocr import to_1080
 
-DIFFS = ("NM", "HD", "MX", "SC")
-
 
 # ------------------------------------------------------------ 난이도 배지
 def difficulty(g):

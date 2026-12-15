@@ -197,27 +197,6 @@ class GraphDraw:
 
     BAND_ROW_H = 14
 
-    def _three_sizes(self, av):
-        """3개 같이 보기가 탭 높이 av를 꽉 채울 때 (곡 흐름, 패턴 띠, 밀도) 높이"""
-        rows = self._pattern_rows()
-        band = (len(rows) * self.BAND_ROW_H + 6 + 16) if rows else 5 * self.BAND_ROW_H + 22
-        rest = max(220, av - band - 8)
-        h1 = max(150, int(rest * 0.62))
-        return h1, band, max(80, rest - h1)
-
-    def _graph_avail_h(self):
-        """그래프 탭에서 그래프들이 쓸 수 있는 높이 (메인 창만, 아니면 None)"""
-        tg = getattr(self, "_t_graph", None)
-        if tg is None:
-            return None
-        try:
-            H = tg.winfo_height()
-            if H < 200:
-                return None
-            used = self._gsel.winfo_height() + self._gbar.winfo_height() + 24      # 위 그래프 고르기 줄 · 아래 버튼 · 여백
-            return max(0, H - used)
-        except Exception:
-            return None
 
     def _pattern_rows(self):
         f = getattr(self.ses, "pattern_bands", None)
@@ -246,31 +225,22 @@ class GraphDraw:
         if int(cv["height"]) != need:
             cv.configure(height=need)
         def X(t): return L + max(0.0, min(dur, t)) / dur * (R - L)
-        # 범위 밖 노트가 가장 몰린 10초 (곡 흐름의 모든 노트 기준) → 띠 위에 점선 상자 + 아래 요약
-        import numpy as np
-        fs = self._fs(win)
-        pts = self.ses.flow_points()[0]
-        bad = np.array(sorted(t for t, e in pts if abs(e) > fs))
-        worst = None
-        if len(bad) >= 3:
-            W10 = 10.0
-            cnt = np.searchsorted(bad, bad + W10) - np.arange(len(bad))
-            i = int(np.argmax(cnt))
-            if cnt[i] >= 3:
-                worst = (bad[i], bad[i] + W10, int(cnt[i]))
+        # 점수를 많이 잃은 구간(오답노트와 같은 기준, 개수 제한 없음) → 띠 위에 점선 상자
+        secs = list(getattr(rows, "secs", None) or [])
         if title:
-            cv.create_text(W // 2, 2, text="패턴 분류" + ("  · 노란 점선 = 범위 밖이 가장 몰린 10초" if worst else ""),
+            cv.create_text(W // 2, 2, text="패턴 분류" + ("  · 노란 점선 = 점수를 많이 잃은 구간" if secs else ""),
                            fill=FG, font=(FONT, 8, "bold"), anchor="n")
         for i, r in enumerate(rows):
             y0, y1 = top + 3 + i * h, top + 3 + i * h + h - 2
-            cv.create_text(L - 4, (y0 + y1) / 2, text=r["name"], fill=DIM, font=(FONT, 7), anchor="e")
+            ym = (y0 + y1) / 2
+            cv.create_text(L - 4, ym, text=r["name"], fill=DIM, font=(FONT, 7), anchor="e")
             cv.create_line(L, y1 + 1, R, y1 + 1, fill="#1b1f27")
             for a, b in r["spans"]:
                 xa, xb = X(a), X(b)
                 cv.create_rectangle(xa, y0 + 1, max(xb, xa + 2), y1, fill=r["color"], outline="")
         yb = top + 3 + len(rows) * h
-        if worst:                                      # 범위 밖이 가장 몰린 10초 (자세한 건 오답노트에서)
-            cv.create_rectangle(X(worst[0]), top + 2, X(worst[1]), yb, outline=OKC, dash=(3, 2))
+        for a, b in secs:                              # 점수를 많이 잃은 구간 (자세한 건 오답노트에서)
+            cv.create_rectangle(X(a) - 2, top + 2, max(X(b), X(a)) + 2, yb, outline=OKC, dash=(3, 2))
         return True
 
     def _title(self, cv, text):
@@ -1050,9 +1020,6 @@ class App(GraphDraw):
                 return k
         return default
 
-    @staticmethod
-    def _recent_text(n):
-        return "전체" if not n else "최근 %d" % n
 
     # ------------------------------------------------------------ 이벤트
     def _fs_presets(self):
@@ -1946,7 +1913,6 @@ class App(GraphDraw):
 class KeyDialog:
     def __init__(self, app: App):
         self.app = app
-        cfg = app.cfg
         top = self.top = tk.Toplevel(app.root)
         top.title("키 설정")
         top.configure(bg=BG)
