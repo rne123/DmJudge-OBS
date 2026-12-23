@@ -13,22 +13,29 @@ import os
 
 import numpy as np
 
-MARK = (63, 214, 200)      # 기본 선 (청록)
-OUT = (255, 120, 90)       # 범위 밖
-NEW = (255, 236, 120)      # 방금 친 노트
+from .ind_state import side_w
+
+YELLOW = (255, 236, 120)   # 친 노트 선은 같은 노랑 (최근 것은 색 말고 굵기·길이로 구분)
+MARK = YELLOW              # 지난 선
+OUT = (255, 120, 0)        # FAST/SLOW 범위 밖 = 진한 주황 (최근 것도)
+NEW = YELLOW               # 방금 친 노트
 ZONE = (95, 211, 122)      # FAST/SLOW 범위 끝선
 AXIS = (150, 156, 168)
+
+
+_BGRA = [2, 1, 0, 3]
+_STATIC = {}               # 노트와 상관없이 늘 같은 그림(축·눈금·끝선): 설정 → 픽셀
 
 
 class Canvas:
     """premultiplied RGBA float32, 'over' 합성.
     scale: 좌표는 기준 크기(w, h)로 받고 실제 픽셀은 scale배로 그린다 (OBS에서 크게/작게 쓸 때 선명하게)."""
 
-    def __init__(self, w, h, scale=1.0):
+    def __init__(self, w, h, scale=1.0, px=None):
         self.w, self.h = int(w), int(h)
         self.s = float(scale)
         self.pw, self.ph = max(1, int(round(self.w * self.s))), max(1, int(round(self.h * self.s)))
-        self.px = np.zeros((self.ph, self.pw, 4), np.float32)
+        self.px = np.zeros((self.ph, self.pw, 4), np.float32) if px is None else px
 
     def _over_px(self, ys, xs, rgb, a):
         """a: 스칼라 또는 (h, w) 배열 (0~1), 실제 픽셀 좌표"""
@@ -122,9 +129,10 @@ class Canvas:
         cov = np.clip(hw[:, None] - np.abs(xs[None, :] - cx) + 0.5, 0, 1)
         self.mask(cov, x0, ytop, rgb, a)
 
-    def bgra_premul(self):
-        p = np.clip(self.px * 255.0 + 0.5, 0, 255).astype(np.uint8)
-        return np.ascontiguousarray(p[..., [2, 1, 0, 3]])
+    def bgra_premul(self, rows=slice(None)):
+        p = self.px[rows][..., _BGRA] * 255.0
+        p += 0.5
+        return np.ascontiguousarray(np.clip(p, 0, 255, out=p).astype(np.uint8))
 
 
 # ------------------------------------------------------------------ 글자
@@ -215,18 +223,27 @@ def text_alpha(f, mode="end"):
 
 
 def line_alpha(age, span, mode="weak"):
-    """오래된 선일수록 연하게. weak = 예전 그대로(55%→12%), mid = 70%→5%,
-    strong = 처음 0.5초는 85%로 진하게 유지하다가 빠르게 3%까지."""
-    r = max(0.0, min(1.0, age / max(1.0, span)))
+    """오래된 선일수록 연하게. weak = 85%→30%, mid = 85%→15%, (age는 숫자나 배열)
+    strong = 처음 0.5초는 90%로 진하게 유지하다가 빠르게 6%까지.
+    (예전 weak 55%→12%는 메인과 차이가 너무 커서 바로 전에 친 선도 잘 안 보였음)"""
+    r = np.clip(age / max(1.0, span), 0.0, 1.0)
     if mode == "strong":
         hold = min(500.0, span * 0.25)
-        if age <= hold:
-            return 0.85
-        q = (age - hold) / max(1.0, span - hold)
-        return 0.03 + 0.82 * (1.0 - min(1.0, q)) ** 2
+        q = np.clip((age - hold) / max(1.0, span - hold), 0.0, 1.0)
+        return np.where(age <= hold, 0.90, 0.06 + 0.84 * (1.0 - q) ** 2)
     if mode == "mid":
-        return 0.05 + 0.65 * (1.0 - r) ** 1.5
-    return 0.12 + 0.43 * (1.0 - r)
+        return 0.15 + 0.70 * (1.0 - r) ** 1.5
+    return 0.30 + 0.55 * (1.0 - r)
+
+
+LINE_W = 2.0                  # 지난 선 굵기 (메인 3)
+LINE_H = (11, 6)              # 지난 선 반높이: 방금 친 것 → 사라지기 직전 (메인 13)
+
+
+def line_half(age, span):
+    """지난 선의 반높이: 최근 것일수록 길어서, 많이 겹쳐도 방금 친 것들이 위아래로 드러난다"""
+    r = np.clip(age / max(1.0, span), 0.0, 1.0)
+    return np.round(LINE_H[0] - (LINE_H[0] - LINE_H[1]) * r)
 
 
 def nice_step(R):
@@ -267,14 +284,35 @@ def text_y(H, bar, px=14):
     return int(round(H * 0.62)) - 13 - 0.55 * px if bar else H / 2.0
 
 
-def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last=None, scale=1.0):
-    """vis: [(오차 ms, 경과 ms)] 오래된 것부터, flashes: [(kind, 경과 ms[, 영점 기준 오차 ms[, 'L'/'R']])]
-    last: (오차 ms, 경과 ms, 'fast'/'slow'/None) 가장 최근 노트와 유지 중인 FAST/SLOW (모든 노트 ms 표시용) 또는 None"""
-    cv = Canvas(W, H, scale)
+def put_arrow(cv, avg):
+    X, y, a, rows, under = cv.arrow
+    cv.px[rows] = under
+    cv.tri(X(avg), y, 5.0, 6, (200, 205, 214), a)
+
+
+def move_arrow(cv, out, avg):
+    """이미 그린 그림(cv)과 그 결과(out)에서 화살표가 있는 줄만 고친다"""
+    put_arrow(cv, avg)
+    out[cv.arrow[3]] = cv.bgra_premul(cv.arrow[3])
+
+
+def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last=None, scale=1.0, n_main=1, avg=None):
+    """vis: [(오차 ms, 경과 ms)] 오래된 것부터, flashes: [(kind, 경과 ms, 영점 기준 오차 ms, 'L'/'R', 붙인 글자, FAST/SLOW, ms)]
+    last: (오차 ms, 경과 ms, 'fast'/'slow'/None) 가장 최근 노트와 유지 중인 FAST/SLOW (모든 노트 ms 표시용) 또는 None
+    n_main: vis 뒤쪽 몇 개를 메인(굵은 선)으로 그릴지 (동시치기면 여러 개)
+    avg: 아래 회색 화살표 자리(ms, 최근 노트 20개의 평균). None이면 지금 보이는 선들의 평균"""
     bar = bool(opts.get("bar", True))
     span = float(opts.get("seconds", 3.0)) * 1000.0
     k = float(opts.get("strength", 1.0))           # 전체 진하기 배율
-    if moving:
+    # 축·눈금·범위 끝선·양끝 숫자는 노트가 와도 안 바뀐다 → 한 번 그려 두고 복사해서 씀
+    bg = float(opts.get("bg_alpha", 0) or 0)
+    side = side_w(opts)                            # 양옆 FAST/SLOW 글자 자리 (막대는 그 사이)
+    skey = (W, H, scale, R, fs, win, k, bool(moving), bg, bar, side)
+    base = _STATIC.get(skey)
+    cv = Canvas(W, H, scale) if base is None else Canvas(W, H, scale, px=base.copy())
+    if base is not None:
+        pass
+    elif moving:
         cv.rect(0, W, 0, H, (32, 35, 43), 0.75)
         for x in range(2, W - 2, 7):
             cv.rect(x, min(W - 2, x + 4), 1, 3, (255, 209, 102), 1.0)
@@ -282,10 +320,10 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
         for y in range(2, H - 2, 7):
             cv.rect(1, 3, y, min(H - 2, y + 4), (255, 209, 102), 1.0)
             cv.rect(W - 3, W - 1, y, min(H - 2, y + 4), (255, 209, 102), 1.0)
-    elif opts.get("bg_alpha", 0) > 0:
-        cv.rect(0, W, 0, H, (0, 0, 0), float(opts["bg_alpha"]))
+    elif bg > 0:
+        cv.rect(0, W, 0, H, (0, 0, 0), bg)
 
-    pad = 6
+    pad = side + 6
     x0, x1 = pad, W - pad
 
     def X(v):
@@ -294,7 +332,8 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
 
     mid = int(round(H * 0.62))
     n = len(vis)
-    if bar:
+    lim = min(fs, win)             # 이보다 벗어난 노트는 주황 (FAST/SLOW 범위를 더 넓게 써도 100% 밖이면 주황)
+    if bar and base is None:
         # 축: 아주 옅은 선 + 점선 눈금 (뒤가 다 비침)
         cv.hline(X(-R), X(R), mid, AXIS, 0.28 * k)
         st = nice_step(R)
@@ -311,52 +350,64 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
                 cv.vline(X(v), mid - 5, mid + 6, (170, 175, 185), 0.6 * k)
         cv.text("-%d" % round(R), x0 + 1, mid + 14, 10, (150, 156, 168), 0.7 * k, anchor="w", bold=False)
         cv.text("+%d" % round(R), x1 - 1, mid + 14, 10, (150, 156, 168), 0.7 * k, anchor="e", bold=False)
+    if base is None:
+        if len(_STATIC) > 16:
+            _STATIC.clear()
+        _STATIC[skey] = cv.px.copy()
 
+    if bar:
         # 분포 곡선: 최근 점들의 밀도를 막대 위에 옅은 언덕으로 (어디로 모이는지 한눈에)
+        ja = np.array([v_[0] for v_ in vis], np.float32)
+        ag = np.array([v_[1] for v_ in vis], np.float32)
+        jc = np.clip(ja, -R, R)
         if n and opts.get("density", True):
-            wts = np.array([max(0.0, 1.0 - a / span) for _, a in vis], np.float32)
-            js = np.array([j for j, _ in vis], np.float32)
+            wts = np.maximum(0.0, 1.0 - ag / span)
             tot = float(wts.sum())
             if tot > 0:
-                xs = np.arange(W, dtype=np.float32) + 0.5
+                xs = np.arange(side, W - side, dtype=np.float32) + 0.5
                 v = (xs - x0) / max(1.0, (x1 - x0)) * 2 * R - R      # 칸 → ms
                 sig = max(2.0, R * 0.065)
-                d = (wts[None, :] * np.exp(-0.5 * ((v[:, None] - np.clip(js, -R, R)[None, :]) / sig) ** 2)).sum(1)
+                d = np.exp(-0.5 * ((v[:, None] - jc[None, :]) / sig) ** 2) @ wts
                 dm = float(d.max())
                 if dm > 0:
                     hmax = max(6.0, mid - 22.0)                  # 언덕 최대 높이 (글자 자리 아래까지)
                     amt = min(1.0, tot / 6.0)                    # 점이 적으면 옅게
                     hh = d / dm * hmax * (0.5 + 0.5 * amt)
-                    yy = np.arange(H, dtype=np.float32)[:, None] + 0.5
+                    y0_ = max(0, int(mid - hmax) - 2)            # 언덕이 있는 줄만
+                    yy = np.arange(y0_, mid, dtype=np.float32)[:, None] + 0.5
                     top = mid - hh[None, :]
-                    cov = np.clip(yy - top, 0, 1) * (yy < mid)    # 언덕 안쪽
+                    cov = np.clip(yy - top, 0, 1)                # 언덕 안쪽
                     edge = np.clip(1.0 - np.abs(yy - top), 0, 1) * (hh[None, :] > 0.6)
-                    cv._over(slice(0, H), slice(0, W), MARK, cov * (0.2 * amt * k))
-                    cv._over(slice(0, H), slice(0, W), MARK, edge * (0.55 * amt * k))
+                    # 같은 색 두 겹(안쪽 + 테두리)을 한 번에 합성: 1-(1-a)(1-b)
+                    cv._over(slice(y0_, mid), slice(side, W - side), MARK,
+                             1.0 - (1.0 - cov * (0.2 * amt * k)) * (1.0 - edge * (0.55 * amt * k)))
 
-        # 선: 반투명으로 겹쳐 그림 → 많이 모인 곳일수록 진해짐
+        # 지난 선: 반투명으로 겹쳐 그림 → 많이 모인 곳일수록 진해짐. 최근 것일수록 진하고 길다
         # 같은 색끼리는 순서와 상관없이 1-Π(1-a) 로 한 번에 합성 (점이 많아도 빠르게)
-        for col, sel in ((OUT, lambda j: abs(j) > fs), (MARK, lambda j: abs(j) <= fs)):
-            lg = np.zeros(W, np.float64)
-            for j, age in vis[:-1]:
-                if not sel(j):
-                    continue
-                a = min(0.999, line_alpha(age, span, opts.get("fade", "weak")) * k)
-                xa, xb = X(j) - 0.8, X(j) + 0.8
-                c0, c1 = max(0, int(math.floor(xa))), min(W, int(math.ceil(xb)))
-                for c in range(c0, c1):
-                    cov = min(xb, c + 1) - max(xa, c)
-                    if cov > 0:
-                        lg[c] += math.log(1.0 - a * cov)
-            am = (1.0 - np.exp(lg)).astype(np.float32)
-            if am.max() > 0:
-                cv._over(slice(mid - 7, mid + 8), slice(0, W), col, np.broadcast_to(am[None, :], (15, W)))
-        if n:
-            # 방금 친 노트: 어두운 테두리 + 굵고 긴 밝은 선 + 위쪽 작은 점 (다른 선들 사이에서도 눈에 띄게)
-            xn = X(vis[-1][0])
-            cv.vline(xn, mid - 14, mid + 15, (0, 0, 0), 0.55, 5.0)
-            cv.vline(xn, mid - 13, mid + 14, NEW, 1.0, 3.0)
-            cv.rect(int(round(xn - 2.5)), int(round(xn + 2.5)), mid - 17, mid - 12, NEW, 1.0)
+        nm = max(1, min(n, int(n_main))) if n else 0
+        no = n - nm
+        if no > 0:
+            HM = LINE_H[0]
+            fade = opts.get("fade", "weak")
+            al = np.minimum(0.999, line_alpha(ag[:no], span, fade) * k)
+            hf = line_half(ag[:no], span)
+            xc_ = x0 + (jc[:no] + R) / (2 * R) * (x1 - x0)
+            cols = np.arange(side, W - side, dtype=np.float32)[None, :]
+            cw = np.clip(np.minimum(xc_[:, None] + LINE_W / 2, cols + 1) - np.maximum(xc_[:, None] - LINE_W / 2, cols), 0, 1)
+            lg = np.log1p(-al[:, None] * cw)                     # (선, 칸)
+            rows = (np.abs(np.arange(-HM, HM + 1))[None, :] <= hf[:, None]).astype(np.float32)   # (선, 줄)
+            out_ = np.abs(ja[:no]) > lim
+            for col, sel in ((MARK, ~out_), (OUT, out_)):
+                if sel.any():
+                    am = 1.0 - np.exp(rows[sel].T @ lg[sel])
+                    cv._over(slice(mid - HM, mid + HM + 1), slice(side, W - side), col, am)
+        for j in ja[no:]:
+            # 메인(방금 친 노트, 동시치기면 여러 개): 어두운 테두리 + 굵고 긴 밝은 선
+            xn = X(float(j))
+            cv.vline(xn, mid - 14, mid + 15, (0, 0, 0), 0.5, 4.6)
+        for j in ja[no:]:
+            xn = X(float(j))
+            cv.vline(xn, mid - 13, mid + 14, OUT if abs(float(j)) > lim else NEW, 1.0, 3.0)
         # 정중앙
         cv.vline(X(0), mid - 11, mid + 12, (255, 255, 255), min(1.0, 0.9 * k), 2.5)
 
@@ -380,9 +431,16 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
         jv = fl[2] if len(fl) > 2 else None
         f = age / fl_ms
         txt = fl[4] if len(fl) > 4 else flash_text(kind, jv)
-        side = fl[3] if len(fl) > 3 else ("L" if kind == "fast" else "R")   # 왼손 → 왼쪽, 오른손 → 오른쪽
+        hand = fl[3] if len(fl) > 3 else ("L" if kind == "fast" else "R")   # 왼손 → 왼쪽, 오른손 → 오른쪽
         col = fs_color(kind, opts)
-        if side == "L":
+        if side and len(fl) > 6:           # FAST/SLOW는 막대 양옆, ms만 막대 위에
+            if fl[5]:
+                cv.text(fl[5], side if hand == "L" else W - side, mid, P, col,
+                        text_alpha(f, opts.get("text_fade", "end")), anchor="e" if hand == "L" else "w")
+            txt = fl[6]
+            if not txt:
+                continue
+        if hand == "L":
             p = fit([txt], XC - M - 2)
             tw = text_mask(txt, p).shape[1]
             x = min(max(X(-R * 0.55), 2 + tw / 2), XC - M - tw / 2)
@@ -410,9 +468,13 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
                     la = text_alpha(lf, opts.get("text_fade", "end"))
                 cv.text(lab.upper(), XC - M, TY, p, lc, la, anchor="e")
             cv.text(txt, XC + M, TY, p, col, a, anchor="w")    # 숫자 = 중앙선 오른쪽 (왼쪽 끝 고정)
-    if n and bar:
-        avg = sum(j for j, _ in vis) / n
-        cv.tri(X(avg), mid + 12, 4.5, 6, (200, 205, 214), 0.85 * k)
+    if bar and (n or avg is not None):
+        if avg is None:
+            avg = sum(j for j, _ in vis) / n
+        y = min(mid + 16, H - 6)                    # 선과 헷갈리지 않게 회색, 선 끝에서 조금 띄움
+        rows = slice(max(0, int(y * scale) - 1), int(math.ceil((y + 6) * scale)) + 2)
+        cv.arrow = (X, y, 0.9 * k, rows, cv.px[rows].copy())
+        put_arrow(cv, avg)
     if moving:
         cv.text("드래그 = 이동 · 휠 = 폭", W / 2, H - 9, 11, (255, 209, 102), 1.0)
     return cv

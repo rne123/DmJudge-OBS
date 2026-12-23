@@ -191,6 +191,11 @@ def rescue_arrs(arrs, low, keys, hits, cfg, mode):
     lastc = {}
     n = 0
     for t, ch, lg in sorted(low):
+        if (ch, round(t, 2)) in hits:            # 플레이 중에 이미 키로 확인된 노트 (Matcher.CONFIRM_MS): 노트 목록에만 넣음
+            out.append((t, ch, lg))
+            lastc[ch] = t
+            n += 1
+            continue
         if near(conf.get(ch, []), t, 40.0) or (ch in lastc and t - lastc[ch] < 30.0):
             continue
         lastc[ch] = t
@@ -2889,23 +2894,13 @@ def history_path():
 
 
 def load_history():
-    try:
-        with open(history_path(), encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, list) else []
-    except Exception:
-        return []
+    from .config import load_json
+    return load_json(history_path(), lambda d: isinstance(d, list)) or []
 
 
 def save_history(h):
-    try:
-        p = history_path()
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(h[-400:], f, ensure_ascii=False)
-        os.replace(tmp, p)
-    except Exception:
-        pass
+    from .config import save_json
+    save_json(history_path(), h[-400:])
 
 
 def _game_nb(g):

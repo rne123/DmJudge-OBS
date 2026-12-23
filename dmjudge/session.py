@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import threading
 import time
 from collections import defaultdict, deque
 
@@ -9,7 +10,7 @@ import numpy as np
 
 from .result_ocr import summary as _rsum
 from .analysis import Matcher, summarize, histogram, fit_zero, judge_score
-from .config import MODES, mode_channels
+from .config import MODES, mode_channels, load_json, save_json, FILE_MSGS
 
 LANES_OF = {"4B": 4, "5B": 5, "6B": 6, "8B": 6}
 
@@ -31,6 +32,11 @@ def split_songs(hits, gap=6000.0):
     return groups
 
 
+def _newest(s, n):
+    """노트 번호 묶음에서 가장 최근(번호가 큰) n개만. 집합은 순서가 없어서 list(s)[-n:]는 방금 넣은 것을 버리기도 했다"""
+    return set(sorted(s, key=lambda k: int(k) if str(k).isdigit() else 0)[-n:])
+
+
 class Session:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -49,6 +55,7 @@ class Session:
                     d[k] = ch
             self.key_to_ch[m] = d
         self._game_keys = self._all_game_keys()
+        self.key_fixes, self.key_miss = [], []      # 키를 바꿨으니 지난 곡의 키 확인 알림은 지움
 
     def _all_game_keys(self):
         """모든 모드의 키 설정에 들어 있는 키 (게임에 쓰는 키). 이 밖의 키 입력은 기록하지 않는다."""
@@ -114,7 +121,11 @@ class Session:
         self.suggest = None        # (추천 보정값, 어긋난 FAST 수, 어긋난 SLOW 수)
         self.lat = []              # 키 입력 → 인디케이터 표시까지 (ms)
         self.instant = {}          # nid → 키를 누른 순간 예상 도달 기준으로 계산한 기록 (인디케이터용)
+        self.disp = []             # 인디케이터에 찍을 입력 목록 (누른 순서) → _disp_* 참고
+        self.disp_rev = getattr(self, "disp_rev", 0) + 1   # 찍을 것이 바뀔 때마다 +1 (안 바뀌었으면 다시 계산하지 않음)
         self._inst_swap = {}       # nid → 8B 사이드↔트리거를 바꿔 짝지은 누르는 순간 기록 (확정 때만 씀)
+        self._inst_clean = 0.0
+        self._disp_new = set()
         self._flashed = set()
         self._garr = []            # '곡 끝' 상태라 캡처가 버린 확실한 도달 [(t, lanes, ch, conf, is_long, nid)]
         self._gkeys = deque(maxlen=256)   # 최근 누른 게임 키 (t, kid) — 버린 도달과 맞춰 곡 시작을 알아냄
@@ -203,7 +214,7 @@ class Session:
             if len(it) > 3 and it[3]:
                 self._long_nids.add(it[0])
         if len(self._long_nids) > 3000:
-            self._long_nids = set(list(self._long_nids)[-1000:])
+            self._long_nids = _newest(self._long_nids, 1000)
 
     def on_fstext(self, kind, t):
         self.log("text", kind, round(t, 2))
@@ -301,7 +312,7 @@ class Session:
         self.results.append(rec)
         if len(self.results) > 120:
             self.results = self.results[-120:]
-        save_results(self.results)
+        save_results_later(self.results)
         self.update_zero()
         try:
             self.advice = self.song_advice(rec)
@@ -359,7 +370,7 @@ class Session:
         self.results.append(rec)
         if len(self.results) > 120:
             self.results = self.results[-120:]
-        save_results(self.results)
+        save_results_later(self.results)
         self.update_zero()
         self.coach_after_song()
         return rec
@@ -378,9 +389,13 @@ class Session:
                 return ("플레이 화면에 " + nm + "(±%.2f)로 바꿨어요 (%s)") % (w_, self.cur_preset())
         return None
 
-    def key_hint(self):
-        """방금 곡에서 어떤 레인 노트에 그 레인 키가 거의 안 눌리고 다른 키가 꾸준히 눌렸으면 키 설정 안내 글.
-        (예: 8B 오른쪽 트리거를 → 로 설정했는데 실제로는 Num0을 누름 → 그 레인 노트가 전부 놓침으로 잡힘)"""
+    def key_hint(self, rec=None):
+        """방금 곡에서 어떤 레인 노트에 그 레인 키가 거의 안 눌렸으면 키 설정 안내 글.
+        1) 다른 키가 꾸준히 눌렸으면 그 키를 알려 준다 (예: 8B 오른쪽 트리거를 → 로 설정했는데 실제로는 Num0을 누름)
+        2) 무슨 키인지 모르면(설정에 없는 키는 기록하지 않음) 키 설정을 확인해 달라고만 한다.
+           정말 안 친 노트는 게임에서 BREAK가 되므로, 키 없는 노트가 곡 전체 BREAK보다 많을 때만 (rec = 결과 화면 기록)"""
+        self.key_fixes = []                 # [(모드, 레인, 실제로 누른 키)]: 키 확인 막대의 [이 키로 바꾸기]
+        self.key_miss = []                  # [(모드, 레인, 노트 수, 그 레인 키가 눌린 노트 수)]: 무슨 키인지는 모름
         m = self.active_mode()
         g = self._last_song_hits()
         if m is None or g is None:
@@ -394,37 +409,59 @@ class Session:
                 arr.setdefault(r[3], []).append(r[4])
             elif r[1] == "key" and r[3] == 1 and t0 <= r[4] <= t1:
                 downs.append((r[4], r[2]))
-        if not downs:
+        fixes, miss = self._key_check(arr, downs, km, (rec or {}).get("brk"))
+        if not fixes and not miss:
             return None
-        downs.sort()
+        from .config import CH_LABEL
+        from .keys_win import key_name
+        nm = lambda ch: CH_LABEL.get(ch, "레인 " + ch[1:])
+        ks = lambda ch: "/".join(key_name(k) for k in km[ch])
+        out = ["%s %s 노트 %d개 중 %d개에 %s 키를 눌렀어요(설정은 %s)" % (m, nm(ch), n, c, key_name(kid), ks(ch))
+               for ch, n, kid, c in fixes]
+        out += ["%s %s 노트 %d개 중 %d개에만 설정한 키(%s)가 눌렸어요" % (m, nm(ch), n, h, ks(ch)) for ch, n, h in miss]
+        self.key_fixes = [(m, ch, kid) for ch, n, kid, c in fixes]
+        self.key_miss = [(m, ch, n, h) for ch, n, h in miss]
+        return "키 설정 확인: " + " · ".join(out) + " — [설정] 탭 [키 설정]에서 확인해 주세요"
+
+    @staticmethod
+    def _key_check(arr, downs, km, brk=None):
+        """arr: {레인: [도달]}, downs: [(시각, 키)] → ([(레인, 노트 수, 실제 키, 그 키가 눌린 수)], [(레인, 노트 수, 제 키가 눌린 수)])"""
+        fixes, miss = [], []
+        if not downs:
+            return fixes, miss
+        downs = sorted(downs)
         dt = np.array([d[0] for d in downs])
-        out = []
-        self.key_fixes = []                 # [(모드, 레인, 실제로 누른 키)]: 키 확인 막대의 [이 키로 바꾸기]
+        k2c = {k: c for c, v in km.items() for k in ([v] if isinstance(v, str) else v)}
+        at = {c: np.sort(np.array(v, float)) for c, v in arr.items()}
+
+        def busy(ch, ta):                   # 그 레인에도 같은 때 노트가 있음 = 그 레인 키는 제 노트를 친 것
+            v = at.get(ch)
+            return v is not None and np.searchsorted(v, ta - 100.0) < np.searchsorted(v, ta + 100.0)
+
         for ch, ts in arr.items():
-            if ch not in km or len(ts) < 10:
+            if ch not in km:
                 continue
-            own = set(km[ch])
+            own = set([km[ch]] if isinstance(km[ch], str) else km[ch])
+            swap = Matcher.SIDE_SWAP.get(ch) if "TL" in km else None
             hit_own, other = 0, {}
             for ta in ts:
                 i0, i1 = np.searchsorted(dt, ta - 100.0), np.searchsorted(dt, ta + 100.0)
                 near = {downs[i][1] for i in range(i0, i1)}
-                if near & own:
+                free = [kid for kid in near - own if not busy(k2c.get(kid), ta)]
+                # 8B 사이드↔트리거는 화면에서 바뀌어 잡힐 때가 있다(Matcher.SIDE_SWAP): 그쪽 키를 눌렀으면 키 설정 문제가 아님
+                if near & own or (swap is not None and any(k2c.get(kid) == swap for kid in free)):
                     hit_own += 1
-                for kid in near - own:
+                    continue
+                for kid in free:
                     other[kid] = other.get(kid, 0) + 1
-            if hit_own >= 0.4 * len(ts) or not other:
+            if hit_own >= 0.4 * len(ts):
                 continue
-            kid, c = max(other.items(), key=lambda kv: kv[1])
-            if c >= 0.6 * len(ts):
-                from .keys_win import key_name
-                nm = {"TL": "트리거 왼쪽", "TR": "트리거 오른쪽", "SL": "사이드 왼쪽", "SR": "사이드 오른쪽"}.get(
-                    ch, "레인 " + ch[1:] if ch.startswith("L") else ch)
-                out.append("%s %s 노트 %d개 중 %d개에 %s 키를 눌렀어요(설정은 %s)" % (
-                    m, nm, len(ts), c, key_name(kid), "/".join(key_name(k) for k in km[ch])))
-                self.key_fixes.append((m, ch, kid))
-        if not out:
-            return None
-        return "키 설정 확인: " + " · ".join(out) + " — [설정] 탭 [키 설정]에서 바꿔 주세요"
+            kid, c = max(other.items(), key=lambda kv: kv[1]) if other else (None, 0)
+            if len(ts) >= 10 and c >= 0.6 * len(ts):
+                fixes.append((ch, len(ts), kid, c))
+            elif brk is not None and len(ts) - hit_own > int(brk):
+                miss.append((ch, len(ts), hit_own))
+        return fixes, miss
 
     def song_advice(self, rec=None):
         """곡 끝 한 줄 분석 (결과 화면을 읽은 뒤 한 번): 평균·흔들림·FAST/SLOW, 쉬운 구간(노트 밀도 낮음)과
@@ -819,7 +856,7 @@ class Session:
                   and (not pre or (r.get("gmode") or GAME_MODES[0]) == g) and self.count_ok(r)]
         # 공통 영점: '따로 쓰기'를 켠 버튼의 곡은 뺌
         use = [r for r in normal if not self.calib_split_on(r.get("mode"))][-30:]
-        self.zero = fit_zero([self._zero_item(r) for r in use]) if use else None
+        self.zero = self._fit_songs("공통", use) if use else None
         if self.zero is not None:
             self.zero["n"] = len(use)
         # 버튼별 (따로 쓰기 여부와 상관없이 비교용으로 늘 계산)
@@ -828,10 +865,20 @@ class Session:
             rs = [r for r in normal if r.get("mode") == m][-30:]
             if not rs:
                 continue
-            z = fit_zero([self._zero_item(r) for r in rs])
+            z = self._fit_songs(m, rs)
             if z is not None:
                 z["n"] = len(rs)
                 self.zero_btn[m] = z
+
+    def _fit_songs(self, name, rs):
+        """fit_zero와 같은 값. 곡 목록이 지난번과 같으면 다시 계산하지 않음 (곡이 끝나면 방금 친 버튼의 목록만 바뀜)"""
+        lam = self.break_rate() if any(r.get("score") is not None and r.get("non100") is None for r in rs) else None
+        key = (lam, tuple((id(r), r.get("judge"), r.get("win"), r.get("non100")) for r in rs))
+        memo = self.__dict__.setdefault("_fit_memo", {})
+        if name not in memo or memo[name][0] != key:
+            memo[name] = (key, fit_zero([self._zero_item(r) for r in rs]), rs)     # rs를 붙잡아 id가 재사용되지 않게
+        z = memo[name][1]
+        return dict(z) if z is not None else None
 
     def _zero_item(self, r):
         """영점 추천에 넣을 곡 하나: (e0, 게임 100% 아닌 개수, 게임 글자, 그 곡의 100% 범위[, 래더 점수])"""
@@ -1148,6 +1195,70 @@ class Session:
         except (ValueError, KeyError):
             return "L"
 
+    # ------------------------------------------------------------ 인디케이터에 찍을 목록
+    # 한 번 누르면 선 하나. [누른 시각, 노트 도달 시각, 누른 순간 찍은 오차, 확정 오차(아직이면 None), 노트 번호]
+    # 예전에는 매 ms마다 기록 전체에서 다시 뽑아 '노트 도달 시각' 순으로 줄 세우고 맨 뒤를 메인(굵은 선)으로 그렸다.
+    # 그래서 동시치기처럼 도달 시각이 거의 같은 노트는, 확정하면서 0.몇 ms만 다듬어져도 순서가 뒤집혀
+    # 새로 누른 게 없는데 메인이 다른 노트 자리로 옮겨 갔다 (기록 3판에서 1,093번). → 누른 순서로 두고 바뀐 것만 고친다.
+    DISP_MAX = 600
+
+    def _disp_add(self, press, ta, e, nid, final=False):
+        d = self.disp
+        it = [press, ta, e, e if final else None, nid]
+        i = len(d)
+        while i > 0 and d[i - 1][0] > press:       # 거의 늘 맨 뒤 (늦게 확정된 옛 입력만 제자리에 끼움)
+            i -= 1
+        d.insert(i, it)
+        if len(d) > self.DISP_MAX:
+            del d[:len(d) - self.DISP_MAX // 2]
+        self.disp_rev += 1
+
+    def _disp_final(self, h):
+        """확정된 기록 h = (도달, 채널, 오차, 신뢰도, 노트 번호)를 표시 목록에 반영"""
+        ta, e, nid = h[0], h[2], (h[4] if len(h) > 4 else None)
+        press, ok = ta + e, h[3] >= 1.0
+        found = None
+        for i in range(len(self.disp) - 1, -1, -1):
+            it = self.disp[i]
+            if it[0] < press - 1000.0:
+                break
+            same = abs(it[0] - press) < 1.0 and (nid is None or it[4] == nid or it[3] is None and it[4] not in self._disp_new)
+            if same and (found is None or it[4] == nid):
+                found = i
+                if it[4] == nid:
+                    break
+        # 같은 노트에 다른 누름이 먼저 찍혀 있으면(짝이 바뀜) 그 선은 지운다
+        if nid is not None:
+            for i in range(len(self.disp) - 1, -1, -1):
+                it = self.disp[i]
+                if it[0] < press - 1000.0:
+                    break
+                if it[4] == nid and i != found and it[3] is None:
+                    del self.disp[i]
+                    if found is not None and i < found:
+                        found -= 1
+                    self.disp_rev += 1
+        if found is None:
+            if ok:
+                self._disp_add(press, ta, e, nid, final=True)
+            return
+        it = self.disp[found]
+        if not ok:
+            del self.disp[found]
+            self.disp_rev += 1
+            return
+        if it[3] is None or it[3] != e:
+            it[1], it[3], it[4] = ta, e, nid
+            self.disp_rev += 1
+
+    def recent_presses(self, since):
+        """since 이후에 누른 것 (오래된 것부터). 뒤에서부터 보므로 화면에 남은 개수만큼만 봄"""
+        d = self.disp
+        i = len(d)
+        while i > 0 and d[i - 1][0] >= since:
+            i -= 1
+        return d[i:]
+
     def _final_nids(self, mt):
         s = {h[4] for h in mt.hits[-300:]}
         s.update(v[4] for v in mt.provisional.values())
@@ -1214,6 +1325,7 @@ class Session:
             self.log("instsw", ch, best, round(t - (ta + c), 1))
             return
         self.instant[best] = (ta, m, ch, t - ta, 1.0, t)
+        self._disp_add(t, ta, t - ta, best)
         self.last_instant_t = t
         self.long_ch[ch] = best in self._long_nids or any(
             a[4] == best and a[2] for a in mt.arrivals.get(nch, []))
@@ -1232,6 +1344,7 @@ class Session:
             if best not in self._flashed and abs(j) > fs:
                 f = ("fast" if j < 0 else "slow", t, j, self.flash_side(m, ch))
                 self.flashes.append(f)
+                self.disp_rev += 1
                 self._flashed.add(best)
                 self._inst_flash[best] = f
 
@@ -1450,6 +1563,11 @@ class Session:
                     mt.hits[i] = (h[0], h[1], h[2], 0.3) + tuple(h[4:])
                     self._suspect.add(nid)
                     self.log("suspect", h[1], nid, round(iv[3] - c, 1), round(h[2] - c, 1), round(h[0], 2))
+            h1 = self._hit_idx.get(m, 0)
+            if h1 < len(mt.hits):
+                self._disp_new = {h[4] for h in mt.hits[h1:] if len(h) > 4}   # 이번에 같이 확정된 노트들
+                for h in mt.hits[h1:]:
+                    self._disp_final(h)
             i0 = self._ev_idx.get(m, 0)
             press_of = {h[4]: h[0] + h[2] for h in mt.hits[self._hit_idx.get(m, 0):] if len(h) > 4}
             for ev in mt.events[i0:]:
@@ -1473,6 +1591,7 @@ class Session:
                 if nid is not None:
                     self._flashed.add(nid)
                 self.flashes.append((ev[0], ev[2], ev[3], self.flash_side(m, ev[1])))
+                self.disp_rev += 1
                 self.log("flash", ev[0], ev[1], nid, round(ev[3], 1))
             self._ev_idx[m] = len(mt.events)
             # 누르는 순간 '믿을 만한' 예상과 확정값이 10ms 넘게 다르면: 원인 진단용 화면 저장 요청
@@ -1490,6 +1609,7 @@ class Session:
                     f = self._inst_flash.pop(h[4], None) if len(h) > 4 else None
                     if f is not None and (abs(h[2] + js_c) <= fs or h[4] in self._suspect):
                         self.flashes = [x for x in self.flashes if x is not f]
+                        self.disp_rev += 1
                         self.log("unflash", h[1], h[4], round(h[2] + js_c, 1))
                 if len(self._inst_flash) > 200:
                     self._inst_flash = dict(list(self._inst_flash.items())[-50:])
@@ -1503,14 +1623,15 @@ class Session:
         except Exception:
             pass
         # 오래된 즉시 기록 정리
-        if self.instant:
+        if self.instant and now - self._inst_clean > 500.0:      # 0.5초마다 (예전엔 매 ms마다 목록을 새로 만들었음)
+            self._inst_clean = now
             self.instant = {k: v for k, v in self.instant.items() if now - v[5] < 6000}
             if self._inst_swap:
                 self._inst_swap = {k: v for k, v in self._inst_swap.items() if now - v[5] < 6000}
         if len(self._flashed) > 2000:
-            self._flashed = set(list(self._flashed)[-500:])
+            self._flashed = _newest(self._flashed, 500)
         if len(self._suspect) > 2000:
-            self._suspect = set(list(self._suspect)[-500:])
+            self._suspect = _newest(self._suspect, 500)
 
     def fs_range(self):
         v = self.cfg.get("fs_ms")
@@ -1755,47 +1876,38 @@ def _results_path():
     return os.path.join(app_dir(), "results.json")
 
 
-RESULTS_MSGS = []      # 기록 파일 문제 알림 (본체가 상태줄에 띄움)
+RESULTS_MSGS = FILE_MSGS      # 기록 파일 문제 알림 (본체가 상태줄에 띄움)
 
 
 def load_results():
-    import json
-    import os
-    p = _results_path()
-    if not os.path.exists(p):
-        return []
-    try:
-        with open(p, encoding="utf-8") as f:
-            d = json.load(f)
-        return [r for r in d if isinstance(r, dict) and "e0" in r and "non100" in r]
-    except Exception:
-        # 깨진 파일을 빈 목록으로 읽고 다음 곡에서 덮어쓰면 기록이 통째로 사라진다 → 옆에 옮겨 두고 알림
-        bad = p + time.strftime(".broken_%Y%m%d_%H%M%S")
-        try:
-            os.replace(p, bad)
-            RESULTS_MSGS.append("곡 기록 파일(results.json)이 깨져 있어서 %s 로 옮겨 두고 새로 시작해요."
-                                % os.path.basename(bad))
-        except OSError:
-            RESULTS_MSGS.append("곡 기록 파일(results.json)을 읽지 못했어요.")
-        return []
+    d = load_json(_results_path(), lambda x: isinstance(x, list)) or []
+    return [r for r in d if isinstance(r, dict) and "e0" in r and "non100" in r]
+
+
+_SAVE = {"n": 0, "done": 0, "lock": threading.Lock()}
 
 
 def save_results(rs):
-    """임시 파일에 다 쓴 뒤 바꿔치기: 저장 도중 꺼져도 예전 파일은 멀쩡하다"""
-    import json
-    import os
-    p = _results_path()
-    tmp = p + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(rs, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, p)
-        return True
-    except Exception as e:
-        RESULTS_MSGS.append("곡 기록을 저장하지 못했어요: %r" % (e,))
-        return False
+    _SAVE["n"] += 1
+    return _write_results(_SAVE["n"], list(rs))
+
+
+def save_results_later(rs):
+    """곡 끝: 창이 멈추지 않게 따로 저장. 프로그램을 바로 꺼도 저장이 끝난 뒤에 꺼진다(daemon 아님)"""
+    _SAVE["n"] += 1
+    th = threading.Thread(target=_write_results, args=(_SAVE["n"], list(rs)))
+    th.start()
+    return th
+
+
+def _write_results(n, rs):
+    with _SAVE["lock"]:
+        if n < _SAVE["done"]:                    # 그사이 더 새것이 저장됨 → 옛것으로 덮지 않음
+            return True
+        ok = save_json(_results_path(), rs)
+        if ok:
+            _SAVE["done"] = n
+        return ok
 
 
 # ------------------------------------------------------------ 저장한 기록 다시 보기
@@ -1950,6 +2062,12 @@ def replay_raw(path):
                 sg["arrs"] = [(t, c, lg) for t, c, lg, n_ in arr_full if n_ == ln and a0 <= t <= a1]
                 sg["keys"] = [k for k in key_all if a0 - 500 <= k[0] <= a1 + 500]
                 sg["arrs_low"] = [(t, c, lg) for t, c, lg, n_ in arr_low if n_ == ln and a0 <= t <= a1]
+                # 키로 확인돼 살아난 노트(예전 기록의 쉬기 직전 노트 등)는 노트 목록으로 옮김
+                ok_ = {(h[2], round(h[0], 2)) for h in g}
+                up = [x for x in sg["arrs_low"] if (x[1], round(x[0], 2)) in ok_]
+                if up:
+                    sg["arrs"] = sorted(sg["arrs"] + up)
+                    sg["arrs_low"] = [x for x in sg["arrs_low"] if (x[1], round(x[0], 2)) not in ok_]
                 sg["vchg"] = [t for t, n_ in vch_all if n_ == ln and a0 <= t <= a1]
 
         n = 0

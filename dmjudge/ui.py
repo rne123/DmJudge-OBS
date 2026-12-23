@@ -612,7 +612,9 @@ class App(GraphDraw):
         ab = self._alertbox
         # 곡 끝 키 확인에 걸렸을 때: [이 키로 바꾸기] (v0.6.2)
         self.kbar, self.lbl_kbar = self._mkbar(ab, "#3a1f1f", "#5a2f2f",
-                                               (("닫기", self.on_kfix_close), ("이 키로 바꾸기", self.on_kfix)), True)
+                                               (("닫기", self.on_kfix_close), ("키 설정 열기", self.on_keys),
+                                                ("이 키로 바꾸기", self.on_kfix)), True)
+        self._kfix_btn = self._bar_lbls[-1][1].winfo_children()[-1]      # 무슨 키인지 알 때만 보임
         self._kbar_on = False
         # 영점 조절 중 (영점 조절하기를 누른 뒤): 판마다 추천·방향·범위, [보정 적용] [그만두기]
         self.zbar, self.lbl_zbar = self._mkbar(ab, "#16323a", "#24525e",
@@ -916,6 +918,11 @@ class App(GraphDraw):
         fr3.pack(fill="x", padx=8, pady=(6, 2))
         fr3.add(self._btn(fr3, "기록 불러오기", self.on_load), 0, 4)
         fr3.add(self._btn(fr3, "CSV 저장 (지금까지)", self.on_csv), 0, 4)
+        self._hint(t_rec, "리플레이: 복원한 채보 위에 내가 실제로 누른 키를 겹쳐서 게임처럼 다시 봐요.")
+        fr4 = WrapFrame(t_rec, bg=BG)
+        fr4.pack(fill="x", padx=8, pady=2)
+        fr4.add(self._btn(fr4, "방금 친 곡 리플레이", self.on_replay, bold=True), 0, 4)
+        fr4.add(self._btn(fr4, "저장한 기록 리플레이", self.on_replay_file), 0, 4)
 
         # ===== 탭 5: 설정
         self._hint(t_set, "처음 한 번만 맞추면 되는 것들이에요.")
@@ -1436,20 +1443,32 @@ class App(GraphDraw):
         self.refresh()
 
     def on_kfix_close(self):
-        self.ses.key_fixes = []
+        self.ses.key_fixes, self.ses.key_miss = [], []
         self.refresh()
 
     def _show_kbar(self):
-        fx = getattr(self.ses, "key_fixes", None)
-        if not fx:
+        fx = getattr(self.ses, "key_fixes", None) or []
+        ms = getattr(self.ses, "key_miss", None) or []
+        if not fx and not ms:
             if self._kbar_on:
                 self.kbar.pack_forget()
                 self._kbar_on = False
             return
         from .keys_win import key_name
-        self._cfg(self.lbl_kbar, text="키 설정 확인: " + " · ".join(
-            "%s %s → %s" % (m, C.CH_LABEL.get(ch, ch), key_name(k)) for m, ch, k in fx) +
-            "\n곡에서 실제로 누른 키예요. [이 키로 바꾸기]를 누르면 그 레인 키가 이걸로 바뀌어요.")
+        tx = []
+        if fx:
+            tx.append("키 설정 확인: " + " · ".join("%s %s → %s" % (m, C.CH_LABEL.get(ch, ch), key_name(k)) for m, ch, k in fx) +
+                      "\n곡에서 실제로 누른 키예요. [이 키로 바꾸기]를 누르면 그 레인 키가 이걸로 바뀌어요.")
+        if ms:
+            tx.append("키 설정 확인: " + " · ".join("%s %s (노트 %d개 중 %d개만 눌림)" % (m, C.CH_LABEL.get(ch, ch), n, h)
+                                               for m, ch, n, h in ms) +
+                      "\n게임에서는 쳤는데 설정한 키가 안 눌렸어요. [키 설정 열기]에서 실제로 치는 키로 바꿔 주세요.")
+        self._cfg(self.lbl_kbar, text="\n".join(tx))
+        if bool(fx) != bool(self._kfix_btn.winfo_manager()):
+            if fx:
+                self._kfix_btn.pack(side="left", padx=2)
+            else:
+                self._kfix_btn.pack_forget()
         if not self._kbar_on:
             self.kbar.pack(fill="x", padx=8, pady=(2, 2))
             self._kbar_on = True
@@ -1601,6 +1620,27 @@ class App(GraphDraw):
             self._banner_on = True
 
     def on_load(self):
+        r = self._pick_record()
+        return RecordViewer(self, *r) if r else None
+
+    def on_replay(self):
+        """방금 끝난 곡 리플레이"""
+        from . import replay
+        return replay.open_last(self)
+
+    def on_replay_file(self):
+        """저장한 기록을 골라 리플레이 (여러 곡이 들어 있으면 곡을 고를 수 있게 기록 보기 창으로)"""
+        r = self._pick_record()
+        if not r:
+            return None
+        name, cfg, songs = r
+        if len(songs) > 1:
+            return RecordViewer(self, *r)
+        from . import replay
+        return replay.open_song(self, songs[0], cfg, name.replace("_raw.csv", ""))
+
+    def _pick_record(self):
+        """저장한 기록 고르기 → (파일 이름, 설정, 곡들) 또는 None"""
         from . import record
         rd = record.record_dir(self.cfg)
         p = filedialog.askopenfilename(initialdir=rd if os.path.isdir(rd) else C.app_dir(), title="저장한 기록 불러오기",
@@ -1620,7 +1660,7 @@ class App(GraphDraw):
         if not songs:
             messagebox.showinfo("기록 불러오기", "이 기록에는 끝까지 친 곡이 없어요.")
             return
-        return RecordViewer(self, os.path.basename(p), cfg, songs)
+        return os.path.basename(p), cfg, songs
 
     def on_game_calib(self):
         GameCalibDialog(self)
@@ -2231,7 +2271,7 @@ class RecordViewer(GraphDraw):
 
     def __init__(self, app, name, cfg, songs):
         from .session import SongView
-        self.app, self.cfg, self.songs = app, cfg, songs
+        self.app, self.cfg, self.songs, self.name = app, cfg, songs, name
         self.views = [SongView(sg, cfg) for sg in songs]
         self.label_prefix = "불러온 곡"
         top = self.top = tk.Toplevel(app.root)
@@ -2277,6 +2317,8 @@ class RecordViewer(GraphDraw):
                   font=(FONT, 9), padx=8).pack(side="right")
         tk.Button(fb, text="이 곡 오답노트", command=self.on_coach, bg="#262a35", fg=FG, relief="flat",
                   font=(FONT, 9), padx=8).pack(side="right", padx=4)
+        tk.Button(fb, text="이 곡 리플레이", command=self.on_replay, bg="#262a35", fg=FG, relief="flat",
+                  font=(FONT, 9), padx=8).pack(side="right")
         top.after(80, self.draw)
 
     def _rec_of(self, sgs):
@@ -2301,6 +2343,12 @@ class RecordViewer(GraphDraw):
             t += "\n이 기록의 %d곡 합쳐서: 추천 판정 타이밍 %+d → 예상 %.2f%%  (지금 %+d → %.2f%%)" % (
                 len(self.songs), oa["best_setting"], oa["rate_best"], ja, oa["rate_now"])
         return t
+
+    def on_replay(self):
+        from . import replay
+        i = self.song_names.index(self.song_var.get()) if self.song_var.get() in self.song_names else len(self.songs) - 1
+        nm = self.name.replace("_raw.csv", "")
+        return replay.open_song(self.app, self.songs[i], self.cfg, nm + (" (%d번째 곡)" % (i + 1) if len(self.songs) > 1 else ""))
 
     def on_coach(self):
         from . import coach

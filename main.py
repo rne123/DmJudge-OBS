@@ -20,7 +20,51 @@ def set_capture_exclude(root, on):
         return False
 
 
+_ERR = {"seen": {}, "n": 0}
+
+
+def log_error(where, tb=None):
+    """오류를 error_log.txt에 남긴다. 같은 오류는 한 번만(횟수는 셈), 종류도 30개까지만 → 매 ms 나는 오류로 파일이 커지지 않게"""
+    import traceback
+    txt = tb or traceback.format_exc()
+    _ERR["n"] += 1
+    k = _ERR["seen"].get(txt, 0)
+    _ERR["seen"][txt] = k + 1
+    if k or len(_ERR["seen"]) > 30:
+        return False
+    try:
+        import os
+        from dmjudge.config import app_dir
+        with open(os.path.join(app_dir(), "error_log.txt"), "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), where, txt))
+    except Exception:
+        pass
+    return True
+
+
+def only_one():
+    """같은 폴더의 디맥냥이가 이미 켜져 있으면 False. 두 개를 켜면 나중에 저장한 쪽이 다른 쪽 곡 기록을 지운다"""
+    try:
+        import ctypes
+        import hashlib
+        import os
+        from dmjudge.config import app_dir
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        nm = hashlib.md5(os.path.normcase(os.path.abspath(app_dir())).encode("utf-8")).hexdigest()
+        only_one.handle = k32.CreateMutexW(None, 0, "Local\\DmJudge_" + nm)      # 프로그램이 끝날 때까지 잡아 둠
+        return ctypes.get_last_error() != 183           # ERROR_ALREADY_EXISTS
+    except Exception:
+        return True
+
+
 def main():
+    if not only_one():
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, "디맥냥이가 이미 켜져 있어요. 작업 표시줄에서 찾아 주세요.\n"
+                                         "(두 개를 켜면 곡 기록이 서로 지워질 수 있어서 하나만 켜져요)", "디맥냥이", 0x40)
+        return
     try:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(2)   # 고해상도 화면에서 좌표 어긋남 방지
@@ -50,6 +94,7 @@ def main():
     key_q, cap_q, cmd_q = mp.Queue(), mp.Queue(), mp.Queue()
     key_stop, cap_stop = mp.Event(), mp.Event()
     procs = {"key": None, "cap": None}
+    nid_base = [-10000000]
 
     class Ctrl:
         def save_cfg(self):
@@ -60,7 +105,8 @@ def main():
                 app.set_status(msg="'영역 보정'으로 플레이 영역과 판정선을 먼저 지정해 주세요.")
                 return
             cap_stop.clear()
-            p = mp.Process(target=capture_process_main, args=(cap_q, cap_stop, cfg, cmd_q), daemon=True)
+            nid_base[0] += 10000000              # 다시 켤 때마다 노트 번호가 앞과 겹치지 않게
+            p = mp.Process(target=capture_process_main, args=(cap_q, cap_stop, cfg, cmd_q, nid_base[0]), daemon=True)
             p.start()
             procs["cap"] = p
 
@@ -121,6 +167,16 @@ def main():
                     p.join(timeout=1)
 
     root = tk.Tk()
+
+    def tk_error(et, ev, tb):
+        """버튼·창에서 난 오류: 예전엔 바로가기로 켜면 흔적 없이 사라졌음"""
+        import traceback
+        if log_error("창", "".join(traceback.format_exception(et, ev, tb))):
+            try:
+                app.set_status(msg="오류가 나서 error_log.txt에 남겼어요: %r" % (ev,))
+            except Exception:
+                pass
+    root.report_callback_exception = tk_error
     ctrl = Ctrl()
     app = App(root, cfg, ses, ctrl)
     from dmjudge.edition import is_obs
@@ -158,9 +214,44 @@ def main():
     import os
     focus_only = mp.Value("b", 1 if cfg.get("focus_only", True) else 0)
     ctrl.focus_only = focus_only
-    kp = mp.Process(target=key_process_main, args=(key_q, key_stop, focus_only, os.getpid()), daemon=True)
-    kp.start()
-    procs["key"] = kp
+
+    def start_keys():
+        kp = mp.Process(target=key_process_main, args=(key_q, key_stop, focus_only, os.getpid()), daemon=True)
+        kp.start()
+        procs["key"] = kp
+    start_keys()
+    key_at = [time.time(), 1.0]                # 마지막으로 켠 시각, 다음에 다시 켤 때까지 기다릴 시간(초)
+
+    def key_watch():
+        """키 입력 담당 프로그램이 꺼졌으면 다시 켠다 (예전엔 꺼져도 몰라서 화면엔 '정상'인데 키가 안 잡혔음)"""
+        p = procs.get("key")
+        now = time.time()
+        if p is None or p.is_alive():
+            if now - key_at[0] > 60.0:
+                key_at[1] = 1.0
+            return
+        app.set_status(keys="꺼짐")
+        if now - key_at[0] < key_at[1]:
+            return
+        ses.log("keydead", p.exitcode)
+        for mt in ses.matchers.values():       # 꺼진 동안 뗀 키를 '계속 누르는 중'으로 보지 않게
+            mt._held.clear()
+        key_at[0], key_at[1] = now, min(30.0, key_at[1] * 2)
+        start_keys()
+        app.set_status(msg="키 입력이 꺼져서 다시 켰어요.")
+
+    def key_timer():
+        """0.25초마다 (측정 반복 1ms와 따로). 다시 켜는 데 그보다 오래 걸려서 더 자주 봐도 나아지는 게 없음"""
+        try:
+            key_watch()
+        except Exception:
+            log_error("키 감시")
+        finally:
+            try:
+                root.after(250, key_timer)
+            except tk.TclError:                # 창을 닫는 중
+                pass
+    root.after(250, key_timer)
     ctrl.start_capture()
 
     last_refresh = [0.0]
@@ -197,6 +288,23 @@ def main():
             app.set_status(msg="캡처 다시 연결 실패: %r" % (e,))
 
     def poll():
+        """1ms마다. 안에서 무슨 오류가 나도 다음 차례는 꼭 예약한다 (예전엔 오류 한 번이면 측정이 영영 멎었음)"""
+        try:
+            step()
+        except Exception as e:
+            if log_error("측정"):
+                try:
+                    ses.log("error", repr(e)[:300])
+                    app.set_status(msg="측정 중 오류가 나서 error_log.txt에 남기고 계속해요: %r" % (e,))
+                except Exception:
+                    pass
+        finally:
+            try:
+                root.after(1, poll)
+            except tk.TclError:                # 창을 닫는 중
+                pass
+
+    def step():
         pressed = False
         try:
             while True:
@@ -223,6 +331,7 @@ def main():
             try:
                 ind.update()
             except Exception as e:
+                log_error("인디케이터")
                 app.set_status(msg="인디케이터 오류: %r" % (e,))
         try:
             while True:
@@ -249,7 +358,7 @@ def main():
                             mt += "  · 게임 결과로 보니 %s 판정이라 %s(±%.2f)로 저장 (설정은 %s)" % (
                                 jn.get(rec["judge"], rec["judge"]), jn.get(rec["judge"], rec["judge"]), rec["win"],
                                 jn.get(rec["judge_set"], rec["judge_set"]))
-                        kh = ses.key_hint()
+                        kh = ses.key_hint(rec)
                         if not kh:
                             cfg["keys_ok"] = True       # 체크리스트 ③: 곡 끝 키 확인에 걸린 게 없음
                         for h_ in (ses.mode_hint(), ses.sync_hint(rec), ses.env_hint(rec)):   # 곡 끝 안내 (v0.6.2)
@@ -332,7 +441,7 @@ def main():
                     sk = m[5] if len(m) > 5 else 0
                     app.set_status(fps=fps, speed=m[2], proc=m[4] if len(m) > 4 else 0.0,
                                    skip=(sk / (fps * 0.5)) if fps > 0 else 0.0)
-                    ses.log("cap", round(fps, 1), round(m[4] if len(m) > 4 else 0.0, 2), sk)
+                    ses.log("cap", round(fps, 1), round(m[4] if len(m) > 4 else 0.0, 2), sk, *m[6:8])
                 elif m[0] == "error":
                     app.set_status(msg=m[1][:300])
                     if m[1].startswith("캡처 오류") or m[1].startswith("화면 캡처 장치"):
@@ -413,6 +522,7 @@ def main():
         try:
             ind.update()
         except Exception as e:
+            log_error("인디케이터")
             app.set_status(msg="인디케이터 오류: %r" % (e,))
         now = time.time()
         if now - last_refresh[0] > 0.5:
@@ -420,8 +530,8 @@ def main():
             try:
                 app.refresh()
             except Exception as e:  # 표시 오류가 측정을 멈추지 않게
+                log_error("표시")
                 app.set_status(msg="표시 오류: %r" % (e,))
-        root.after(1, poll)
 
     root.after(100, poll)
     root.mainloop()

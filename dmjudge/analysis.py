@@ -68,9 +68,11 @@ class Matcher:
     # 8B: 사이드(TL/TR) 롱노트의 주황 몸통은 그쪽 절반 레인을 덮는다. 몸통 아래에서 생기는 가짜 노트 판별용
     COVER = {"L1": "TL", "L2": "TL", "L3": "TL", "L4": "TR", "L5": "TR", "L6": "TR"}
     HOLD_PRE = 120.0
+    UNDER_MS = 125.0 / 3.0   # 몸통 아래 짝을 의심하는 거리 = 노멀 100% 범위. 사용자가 FAST/SLOW 범위를 좁혀도 따라 좁아지지 않게
 
     PHANTOM_MS = 25.0      # 같은 레인에 이보다 가깝게 붙은 도달은 노트가 아님 (실제 채보 최소 간격은 40ms 이상)
     PHANTOM_SPAN = 300.0
+    CONFIRM_MS = 80.0      # coach.RESCUE_KEY_MS와 같게: 확신 낮은 노트를 키로 확인하는 거리
 
     def on_arrival(self, ch, t, conf, is_long, nid=None):
         arr = self.arrivals[ch]
@@ -143,9 +145,12 @@ class Matcher:
                         best = p
                 if best is not None:
                     dd = best[0] - tc
+                    # 화면만으로는 확신이 낮던 노트라도 같은 레인 키를 바로 그때 눌렀으면 진짜 노트 (화면 + 키, 두 증거)
+                    if 0.0 < conf < 1.0 and abs(dd) <= self.CONFIRM_MS:
+                        conf = 1.0
                     # 사이드 롱노트 몸통 아래 노트가 범위 밖으로 짝지어지면: 몸통 그림을 노트로 잘못 잡아 다른 입력을
                     # 가져온 경우가 대부분(8B 실측 12개 중 11개) → FAST/SLOW 표시·통계에서 뺀다
-                    if len(a) > 5 and a[5] and abs(dd) > fs:
+                    if len(a) > 5 and a[5] and abs(dd) > max(fs, self.UNDER_MS):
                         conf = min(conf, 0.3)
                     sure = True                  # 먼저 누른 입력이 정해졌으면 더 기다릴 것 없음
                     if sure or now >= tc + W:

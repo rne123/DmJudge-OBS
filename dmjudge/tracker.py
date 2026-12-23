@@ -23,6 +23,24 @@ _NID = itertools.count(1)
 LANES = ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
 
 
+def _edges(m):
+    """bool 배열에서 True 구간들의 (시작, 끝+1) — np.diff/concatenate/where 두 번보다 가볍다"""
+    c = np.flatnonzero(m[1:] != m[:-1]) + 1
+    if m[0] or m[-1]:
+        c = np.concatenate((c[:0] if not m[0] else [0], c, c[:0] if not m[-1] else [len(m)])).astype(np.intp)
+    return c[::2], c[1::2]
+
+
+def _line(x, y):
+    """최소제곱 직선 (기울기, 절편) — 두 변수뿐이라 식으로 바로 (np.linalg.lstsq와 같은 값)"""
+    n = len(x)
+    mx, my = float(x.sum()) / n, float(y.sum()) / n
+    dx = x - mx
+    q = float(dx @ dx)
+    k = float(dx @ (y - my)) / q if q > 0 else 0.0
+    return k, my - k * mx
+
+
 class Note:
     __slots__ = ("ch", "p_bot", "h", "n", "first_t", "last_t", "done", "long", "obs", "anchor", "nid")
 
@@ -120,9 +138,11 @@ class NoteTracker:
         self._lost = 0
         self.debug = False
         self.pending = []
+        self._bfit = None      # 관측이 끊긴 동안 쓰는 스크롤 직선 (끊긴 순간 한 번만 계산): (끊긴 시각, S, v, 믿을 만함)
         self.last_ids = []
         self._last_cross = {}  # 채널 → 마지막으로 내보낸 확신 도달 시각 (같은 노트 두 번 잡기 막기)
         self._last_any = {}    # 채널 → 마지막 도달 시각 (확신도 상관없음, R22 조각 사슬용)
+        self._wide_seen = [[0, 0], [0, 0]]   # 트리거 색 / 사이드 색으로 찬 레인 줄 수 [나머지 레인도 덮임, 혼자] (R23)
         self._sb = []          # 직전 프레임 덩어리 [(ch, top, bot, 제자리 연속 횟수)]
         self.n_static = 0      # 이번 프레임에서 '화면 고정 그림'으로 뺀 덩어리 수
         self.static_on = True
@@ -241,14 +261,12 @@ class NoteTracker:
                         haze = get_haze()
                         hsub = haze[:, cols] | sub
                         wr = hsub.sum(1) >= 0.55 * n
-                        d0 = np.diff(np.concatenate([[0], wr.astype(np.int8), [0]]))
-                        st_, en_ = np.where(d0 == 1)[0], np.where(d0 == -1)[0]
+                        st_, en_ = _edges(wr)
                         gw = max(3, int(0.15 * self.lw))          # 콤보 글자 등으로 생긴 짧은 틈은 메움
                         for a_, b_ in zip(en_[:-1], st_[1:]):
                             if b_ - a_ <= gw:
                                 wr[a_:b_] = True
-                        d0 = np.diff(np.concatenate([[0], wr.astype(np.int8), [0]]))
-                        st_, en_ = np.where(d0 == 1)[0], np.where(d0 == -1)[0]
+                        st_, en_ = _edges(wr)
                         ext = np.zeros(rows, bool)
                         for a_, b_ in zip(st_, en_):
                             # 빔은 판정선 쪽(아래)에서 올라옴: 몸통에서 아래로 이어지는 부분만
@@ -261,8 +279,7 @@ class NoteTracker:
                             ok |= ext
                     # 반폭 롱노트 몸통 위를 일반 노트가 반쪽 전체를 덮고 지나가는 줄: 몸통이 끊긴 것으로 보지 않음
                     if ok.any():
-                        d0 = np.diff(np.concatenate([[0], ok.astype(np.int8), [0]]))
-                        st_, en_ = np.where(d0 == 1)[0], np.where(d0 == -1)[0]
+                        st_, en_ = _edges(ok)
                         gmax = 0.6 * self.lw
                         for a_, b_ in zip(en_[:-1], st_[1:]):
                             if b_ - a_ <= gmax and get_cov()[a_:b_].all():
@@ -279,6 +296,8 @@ class NoteTracker:
         sums = np.add.reduceat(note[:, self._inner_cols].astype(np.int16), self._lane_starts, axis=1)
         for i, l in enumerate(self._lane_ids):
             on = sums[:, i] >= max(1, int(np.ceil(self._lane_k[i] * c["lane_frac"])))
+            if self.nl >= 6 and on.any():
+                self._drop_wide_color(on, l, bright, trig, side)
             ring = None
             if on.any() and c.get("ring_merge"):
                 # 고리(테두리) 모양 동그란 노트: 가운데 줄은 양옆 테두리만 밝아서 노트로 안 잡힘 →
@@ -293,22 +312,49 @@ class NoteTracker:
             out += self._runs(on, LANES[l], rows, top, ring)
         return out
 
+    def _drop_wide_color(self, on, l, bright, trig, side):
+        """R23 겹친 노트 사이로 보이는 트리거·사이드를 레인 노트로 읽지 않음 (on에서 그 줄을 뺌).
+        예: 8B 트리거 위에 L1·L3 노트가 겹치면 가운데 L2 자리에 트리거 색만 남아 L2 노트로 잡혔다. 위의 '반폭 노트 조각' 규칙은
+        그 색이 화면 끝이나 옆 레인까지 이어져야 해서, 양옆이 가려진 가운데 레인(L2·L5)은 알아보지 못했다.
+        조건: 레인이 그 색으로 꽉 참 + 같은 쪽 나머지 레인도 모두 노트로 덮임 (반폭 노트라면 덮이지 않은 레인에도 그 색이 보여야 함).
+        일반 노트가 그 색인 스킨: 나머지 레인이 비었는데 혼자 그 색인 줄이 더 많이 보이므로, 그런 색에는 쓰지 않음"""
+        cs = self._lane_cols[l]
+        x0, x1 = cs[0], cs[-1] + 1
+        r = np.flatnonzero(on)
+        a, b = int(r[0]), int(r[-1]) + 1                       # 노트가 보이는 줄만 봄
+        half = range(l // 3 * 3, l // 3 * 3 + 3)
+        for k, m in enumerate((trig, side)):
+            w = m[a:b, x0:x1]
+            if not w.any():
+                continue
+            q = a + np.flatnonzero((np.count_nonzero(w, axis=1) >= 0.75 * len(cs)) & on[a:b])
+            if not len(q):
+                continue
+            cov = np.ones(len(q), bool)
+            for o in half:
+                if o != l:
+                    co = self._lane_cols[o]
+                    cov &= np.count_nonzero(bright[q, co[0]:co[-1] + 1], axis=1) >= self.c["lane_frac"] * len(co)
+            n = int(np.count_nonzero(cov))
+            self._wide_seen[k][0] += n
+            self._wide_seen[k][1] += len(q) - n
+            if n and self._wide_seen[k][0] > self._wide_seen[k][1]:
+                on[q[cov]] = False
+
     def _runs(self, mask, ch, rows, top, ring=None):
         res = []
         if not mask.any():
             return res
         # 1) 노트 내부 무늬로 생긴 짧은 틈 메우기
         g = max(3, int(self.lw * 0.08))
-        d0 = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
-        st, en = np.where(d0 == 1)[0], np.where(d0 == -1)[0]
+        st, en = _edges(mask)
         for a, b in zip(en[:-1], st[1:]):
             if b - a <= g and not (self.band is not None and a <= self.band[0] < b + 1 and self.band[1] > a):
                 mask[a:b] = True
         # 2) 속 빈 테두리 노트: 얇은 위 테두리와 얇은 아래 테두리 사이를 메움 (둘 다 얇을 때만)
         thin = max(2, int(self.lw * 0.15))
         g2 = max(4, int(self.lw * float(self.c.get("gap_frac", 0.35))))
-        d0 = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
-        st, en = np.where(d0 == 1)[0], np.where(d0 == -1)[0]
+        st, en = _edges(mask)
         for i in range(len(st) - 1):
             a, b = en[i], st[i + 1]
             if b - a <= g2 and en[i] - st[i] <= thin and en[i + 1] - st[i + 1] <= thin and \
@@ -317,8 +363,7 @@ class NoteTracker:
         # 3) 고리 모양 동그란 노트: 위 테두리 / (가운데 무늬) / 아래 테두리 조각 사이가 전부 '고리 옆면' 줄이고,
         #    합친 높이가 레인 폭 정도(동그라미 지름, 0.7~1.35배)이면 한 노트로 합친다
         if ring is not None:
-            d0 = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
-            st, en = np.where(d0 == 1)[0], np.where(d0 == -1)[0]
+            st, en = _edges(mask)
             bd = self.band
             i = 0
             while i < len(st) - 1:
@@ -342,9 +387,8 @@ class NoteTracker:
                 if j > i and (en[j] - st[i] >= 0.7 * self.lw or clipped):
                     mask[st[i]:en[j]] = True
                 i = j + 1
-        d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
-        starts = np.where(d == 1)[0]
-        ends = np.where(d == -1)[0] - 1
+        starts, ends = _edges(mask)
+        ends = ends - 1
         min_h = max(3, int(self.lw * 0.18))   # 노트 두께의 절반 정도 미만은 잡음
         bd = self.band
         for s, e in zip(starts, ends):
@@ -426,9 +470,16 @@ class NoteTracker:
             # 관측이 끊긴 프레임: 마지막 몇 프레임 속도(self.v)로만 외삽하면, 그 몇 프레임 중 하나가
             # 늦게 찍혔을 때 속도가 크게 틀려 판정선까지 가는 동안 수십 ms가 밀린다 → 최근 관측 여러 개의 직선으로 외삽
             # (BPM이 바뀐 마디가 그 안에 있으면 바뀐 뒤 구간만)
-            bf = self.blind_fit(t)
-            if bf is not None and bf[0] > self.S:
-                S_now = bf[0]
+            # 직선은 끊긴 순간에 한 번만 구해 그대로 쓴다. (프레임마다 '지금부터 350ms 전까지'로 다시 구하면
+            # 끊긴 시간이 길수록 쓸 점이 줄어 흔들리고, 계산도 매번 새로 함)
+            lo = self.last_obs_t
+            if lo is not None:
+                if self._bfit is None or self._bfit[0] != lo:
+                    self._bfit = (lo,) + (self.blind_fit(lo) or (None, 0.0, False))
+                if self._bfit[1] is not None:
+                    sb = self._bfit[1] + self._bfit[2] * (t - lo)
+                    if sb > self.S:
+                        S_now = sb
         if observed:
             self.last_obs_t = t
 
@@ -483,10 +534,15 @@ class NoteTracker:
         if self.pending:
             if observed:
                 ok = abs(corr) <= max(3.0, 0.35 * self.head_h)
-                ev += [(e[0], e[1], (1.0 if ok else 0.0)) + e[3:] for e in self.pending]
+                for e in self.pending:
+                    ta = e[1] if ok else self._gap_time(e, t)      # 추정이 어긋났으면 앞뒤 관측으로 도달 시각을 다시 계산
+                    ev.append((e[0], e[1] if ta is None else ta, 0.0 if ta is None else 1.0) + e[3:])
                 self.pending = []
             elif t - self.pending[0][1] > self.c["max_blind_ms"]:
-                ev += [(e[0], e[1], min(e[2], 0.3)) + e[3:] for e in self.pending]
+                # 쉬는 구간·곡 끝: 뒤에 나올 노트가 없어 '다음 관측으로 검증'을 못 할 뿐, 노트는 가림선까지 제대로 봤다.
+                # 예전에는 전부 확신도 0.3으로 내려 쉬기 직전 노트가 통째로 버려졌다 (미래소녀 5B 1976개 중 18개,
+                # ouroboros 5B 1845개 중 9개 = 결과 화면과 모자란 수 전부). → 끊기기 전 스크롤이 일정했으면 그대로 인정
+                ev += [(e[0], e[1], e[2] if self._blind_ok(e) else min(e[2], 0.3)) + e[3:] for e in self.pending]
                 self.pending = []
         fit = None
         for nt in self.notes:
@@ -698,10 +754,47 @@ class NoteTracker:
             self.vchanges.append((t, self._vanchor, self._vref))
             self._vanchor = self._vref
 
+    BLIND_MIN_OBS = 8       # 그 노트를 실제로 본 프레임 수
+
+    def _blind_ok(self, e):
+        """검증할 다음 관측이 없는 도달을 믿어도 되는지: 끊기기 전 스크롤이 일정했고(blind_fit), 노트를 충분히 봤고,
+        그 노트가 화면 중간에서 사라진 게 아니라 가림선에 다 와서 안 보이게 된 것일 때.
+        끊긴 순간의 아랫면이 가림선에서 (노트 두께 + 한 프레임에 내려오는 거리) 안이어야 함 — 시간 기준값을 따로 정하지 않음"""
+        b = self._bfit
+        if b is None or not b[3] or b[0] != self.last_obs_t or e[5].n < self.BLIND_MIN_OBS or len(self.hist) < 9:
+            return False
+        frame = (self.hist[-1][0] - self.hist[-9][0]) / 8.0
+        bottom = self.g["judge_y"] + e[5].h / 2.0 - (e[1] - b[0]) * b[2]       # 끊긴 순간 노트 아랫면
+        return bottom >= self.g["occl_y"] - self.head_h - b[2] * frame
+
+    def _gap_time(self, e, t):
+        """관측이 잠깐 끊긴 사이(노트가 모두 인디케이터 뒤로 지나갈 때 등) 도달한 노트인데, 다시 본 위치가 추정과 어긋났을 때:
+        끊기기 직전 위치와 지금 본 위치를 이은 직선으로 다시 구한 도달 시각. 믿을 수 없으면 None (예전처럼 버림).
+        조건: 노트를 충분히 봤고 가림선에 다 와서 안 보이게 됨(_blind_ok와 같음), 다시 본 위치와 추정의 차이가
+        '속도 12%(blind_fit이 변속으로 보는 차이) + 한 프레임 거리(화면이 한 프레임 늦게 찍힌 것)' 안,
+        끊기기 직전 관측도 직선에서 한 프레임 거리 안 (타격 효과를 노트로 잘못 이어 위치가 크게 튄 뒤에는 살리지 않음 —
+        Eternalize 8B 123초: 125px 튄 채로 살리면 130ms 틀린 롱노트 4개가 생김)"""
+        b = self._bfit
+        if b is None or b[1] is None or e[5].n < self.BLIND_MIN_OBS or len(self.hist) < 9 or t <= b[0]:
+            return None
+        frame = (self.hist[-1][0] - self.hist[-9][0]) / 8.0
+        last = next((h[1] for h in reversed(self.hist) if h[2] and h[0] <= b[0]), None)
+        if last is None or abs(last - b[1]) > b[2] * frame:
+            return None
+        if abs(self.S - b[1] - b[2] * (t - b[0])) > b[2] * (0.12 * (t - b[0]) + frame):
+            return None
+        va = (self.S - b[1]) / (t - b[0])
+        if va <= 0.05:
+            return None
+        ta = b[0] + (self.g["judge_y"] - e[5].p_center - b[1]) / va
+        bottom = self.g["judge_y"] + e[5].h / 2.0 - (ta - b[0]) * va            # 끊긴 순간 노트 아랫면
+        return ta if ta <= t and bottom >= self.g["occl_y"] - self.head_h - va * frame else None
+
     def blind_fit(self, t, span=350.0, nmax=64):
         """관측이 끊겼을 때 쓸 스크롤 직선 (S, v). 최근 span ms의 관측 S에 직선을 맞추되,
         디맥은 BPM이 바뀌는 마디에서 속도가 계단처럼 바뀌므로 두 직선으로 나눠 맞춰 보고
-        기울기가 12% 넘게 다르고 확실히 더 잘 맞으면 바뀐 뒤 구간만 쓴다. 점이 부족하면 None."""
+        기울기가 12% 넘게 다르고 확실히 더 잘 맞으면 바뀐 뒤 구간만 쓴다. 점이 부족하면 None.
+        반환 (S, v, 믿을 만함): 쓴 점들이 직선에 잘 붙어 있으면(벗어남의 중앙값 2px 이하) 믿을 만함"""
         obs = [(a, b) for a, b, o in self.hist[-nmax:] if o and t - a <= span]
         n = len(obs)
         if n < 8:
@@ -710,8 +803,7 @@ class NoteTracker:
         ss = np.array([o[1] for o in obs])
 
         def fit(x, y):
-            A = np.vstack([x, np.ones(len(x))]).T
-            (k, c), *_ = np.linalg.lstsq(A, y, rcond=None)
+            k, c = _line(x, y)
             r = y - (k * x + c)
             return k, c, float((r * r).sum())
 
@@ -724,14 +816,15 @@ class NoteTracker:
             kb, cb, eb = fit(ts[j:], ss[j:])
             if best is None or ea + eb < best[0]:
                 best = (ea + eb, j, ka, kb, cb)
-        k, c = k1, c1
+        k, c, j0 = k1, c1, 0
         if best is not None:
             e2, j, ka, kb, cb = best
             if kb > 0.05 and abs(kb - ka) > 0.12 * max(ka, kb) and e2 < 0.5 * e1:
-                k, c = kb, cb
+                k, c, j0 = kb, cb, j
         if k <= 0.05:
             return None
-        return float(c), float(k)
+        good = ts[-1] - ts[j0] >= 60.0 and float(np.median(np.abs(ss[j0:] - (k * ts[j0:] + c)))) <= 2.0
+        return float(c), float(k), good
 
     def scroll_fit(self, t, span=100.0, nmax=14, min_n=5):
         """최근 관측된 스크롤 위치들에 직선을 맞춰 지금(t) 위치와 속도를 구한다.
@@ -746,8 +839,7 @@ class NoteTracker:
         keep = np.ones(len(ts), bool)
         drop_max = max(2, len(ts) // 4)
         while True:
-            A = np.vstack([ts[keep], np.ones(keep.sum())]).T
-            k, c0 = np.linalg.lstsq(A, ss[keep], rcond=None)[0]
+            k, c0 = _line(ts[keep], ss[keep])
             r = ss - (k * ts + c0)
             ra = np.where(keep, np.abs(r), -1.0)
             w = int(np.argmax(ra))
@@ -813,7 +905,7 @@ class NoteTracker:
             ts = np.array([o[0] for o in obs])
             ss = np.array([o[1] for o in obs])
             if ts[-1] - ts[0] > 1e-3:
-                v = float(np.polyfit(ts - ts[-1], ss, 1)[0])
+                v = _line(ts - ts[-1], ss)[0]
                 if v >= -0.05:
                     self.v = max(0.0, v)
 

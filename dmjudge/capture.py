@@ -13,7 +13,68 @@ import math
 import time
 
 
-def capture_process_main(q, stop_evt, cfg, cmd_q=None):
+def fix_dxcam():
+    """dxcam의 메모리 이중 반납 고치기 (0.0.5 ~ 0.3.0 모두 있음).
+    기어 영역 ↔ 전체 화면으로 크기를 바꿀 때마다 texture.Release()로 직접 반납한 뒤, 파이썬이 손잡이를 버리며 한 번 더 반납한다
+    → 이미 없어진 메모리를 건드려 캡처 프로세스가 0xC0000005로 죽음 (결과 화면을 읽는 곡 끝에 몰림, 12/19~23 기록 82개에 11번).
+    손잡이만 버리면 한 번씩만 반납된다. 반환: 고친 것 이름들"""
+    done = []
+    try:
+        from dxcam.core.stagesurf import StageSurface
+
+        def release(self):
+            if self.texture is not None:
+                self.width = self.height = 0
+                self.interface = None
+                self.texture = None
+        StageSurface.release = release
+        done.append("stagesurf")
+    except Exception:
+        pass
+    try:
+        try:
+            from dxcam.core.dxgi_duplicator import DXGIDuplicator as Dup      # 0.3
+        except ImportError:
+            from dxcam.core.duplicator import Duplicator as Dup               # 0.0.5
+
+        def release_dup(self):
+            if self.duplicator is not None:
+                try:
+                    self.release_frame()
+                except Exception:
+                    pass
+                self.duplicator = None
+        Dup.release = release_dup
+        done.append("duplicator")
+    except Exception:
+        pass
+    return done
+
+
+def _crash_log():
+    """캡처가 메모리 오류로 죽으면 어느 줄이었는지 capture_crash.log에 남긴다 (평소엔 빈 파일). 반환: 열어 둔 파일"""
+    try:
+        import faulthandler
+        import os
+        from .config import app_dir
+        p = os.path.join(app_dir(), "capture_crash.log")
+        f = open(p, "w" if os.path.exists(p) and os.path.getsize(p) > 200000 else "a", encoding="utf-8")
+        faulthandler.enable(f, all_threads=True)
+        return f
+    except Exception:
+        return None
+
+
+def capture_process_main(q, stop_evt, cfg, cmd_q=None, nid_base=0):
+    """nid_base: 노트 번호 시작값. 캡처를 다시 켤 때마다 겹치지 않게 본체가 올려 준다
+    (예전엔 늘 1부터라, 앞에서 이미 FAST/SLOW 글자를 띄운 번호와 겹쳐 글자가 안 떴음)"""
+    keep_log = _crash_log()
+    try:
+        from . import tracker
+        import itertools
+        tracker._NID = itertools.count(int(nid_base) + 1)
+    except Exception:
+        pass
     try:
         import ctypes
         # 보통보다 높음(게임을 방해하지 않을 정도)
@@ -106,6 +167,8 @@ class Grabber:
         self.hb = time.perf_counter()     # 캡처 스레드가 살아 있는지 (멈추면 본체가 캡처를 다시 시작)
         self.stage = ""
         self.on_stage = None       # 결과 화면용 전체 캡처에 들어갈 때 본체에 알림 (캡처 프로세스가 죽으면 어디서 죽었는지 남기려고)
+        self.present_fn = None     # 방금 받은 프레임이 화면에 나온 시각(초). 없으면 재지 않음
+        self.lags = []             # 화면에 나온 뒤 우리가 찍은 시각까지 (ms) — 재기만 하고 판정에는 쓰지 않음
         self.th = threading.Thread(target=self._loop, daemon=True)
 
     def start(self):
@@ -166,6 +229,13 @@ class Grabber:
             else:
                 tf = t0
             prev_empty = None
+            if self.present_fn is not None:
+                try:
+                    lag = (tf - self.present_fn()) * 1000.0
+                    if -50.0 < lag < 200.0:
+                        self.lags.append(lag)
+                except Exception:
+                    self.present_fn = None
             if not getattr(f, "flags", None) or not f.flags.owndata:
                 f = f.copy()                    # 캡처 라이브러리 버퍼를 다음 grab이 덮어써도 안전하게
             with self.cond:
@@ -230,7 +300,7 @@ def indicator_size(o):
 def indicator_rect(cfg):
     """인디케이터 창의 화면 위치 (x, y, w, h). 꺼져 있으면 None.
     드래그로 옮긴 적이 있으면 그 위치(x, y), 없으면 플레이 영역 기준 기본 위치."""
-    from .ind_state import opts_of
+    from .ind_state import opts_of, side_w
     from .edition import is_obs
     g = cfg.get("geometry")
     o = opts_of(cfg)
@@ -238,7 +308,7 @@ def indicator_rect(cfg):
         return None
     h0, h, up = indicator_size(o)
     fw = g["x1"] - g["x0"]
-    w = int(fw * max(0.2, min(1.5, float(o["width_frac"]))))
+    w = int(fw * max(0.2, min(1.5, float(o["width_frac"])))) + 2 * side_w(o)      # 막대 + 양옆 FAST/SLOW 자리
     if o.get("x") is not None and o.get("y") is not None:
         cx = float(o["x"])                     # 저장된 값 = 막대 가운데 x, 위쪽 y (기본 글자 크기 기준)
         return int(cx - w / 2), int(o["y"]) - up, w, h
@@ -300,6 +370,7 @@ class FrameDump:
 
 def _run(q, stop_evt, cfg, cmd_q=None):
     import dxcam
+    fix_dxcam()
     from .tracker import NoteTracker, FastSlowText, JudgeLineWatch, LaneCounter
 
     region, geom = _region_and_geom(cfg)
@@ -340,6 +411,9 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     sys.setswitchinterval(0.0005)            # 분석 중에도 캡처 스레드가 바로 깨어나게
     grabber = Grabber(lambda: cam.grab(region=region))
     grabber.full_fn = lambda: cam.grab()
+    dup_ = getattr(cam, "_duplicator", None)
+    if getattr(dup_, "performance_frequency", 0) and hasattr(dup_, "latest_frame_ticks"):      # dxcam 0.3부터
+        grabber.present_fn = lambda: cam._duplicator.latest_frame_ticks / cam._duplicator.performance_frequency
     if int(cfg.get("monitor", 0) or 0) == 0 and sys.platform == "win32":
         grabber.full_fb = gdi_grab_screen
     grabber.on_stage = lambda st: q.put(("cstage", st, time.perf_counter() * 1000.0))
@@ -628,7 +702,9 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             tr0 = trackers.get(cur_n[0]) or next(iter(trackers.values()))
             fps = (n + skipped) / (now - t_rep)         # 화면 프레임 수 (분석이 건너뛴 것 포함)
             p95 = sorted(proc)[int(len(proc) * 0.95)] if proc else 0.0
-            q.put(("cap", fps, tr0.speed or 0.0, tr0.head_h, p95, skipped))
+            lags, grabber.lags = sorted(grabber.lags), []
+            lag = (round(lags[len(lags) // 2], 2), round(lags[int(len(lags) * 0.95)], 2)) if lags else (None, None)
+            q.put(("cap", fps, tr0.speed or 0.0, tr0.head_h, p95, skipped) + lag)
             n, t_rep, proc, skipped = 0, now, [], 0
     grabber.stop = True
     grabber.th.join(timeout=1)
@@ -641,6 +717,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
 def grab_fullscreen(monitor=0):
     """보정 도구용 전체 화면 1장."""
     import dxcam
+    fix_dxcam()
     cam = dxcam.create(output_idx=int(monitor), output_color="BGR")
     img = None
     for _ in range(50):

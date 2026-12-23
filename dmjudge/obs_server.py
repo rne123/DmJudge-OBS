@@ -43,12 +43,12 @@ def obs_opts(cfg):
 def base_size(cfg):
     """기존 디맥냥이의 게임 위 인디케이터와 똑같은 크기 (기어 폭 × 막대 폭 비율, 높이 58 + 글자 크기)"""
     from .capture import indicator_size
-    from .ind_state import opts_of
+    from .ind_state import opts_of, side_w
     o = opts_of(cfg)
     g = cfg.get("geometry")
     fw = (g["x1"] - g["x0"]) if g else FALLBACK_GEAR_W
     w = int(fw * max(0.2, min(1.5, float(o["width_frac"]))))
-    return max(40, w), int(indicator_size(o)[1])
+    return max(40, w) + 2 * side_w(o), int(indicator_size(o)[1])
 
 
 def obs_scale(cfg):
@@ -293,7 +293,7 @@ class ObsIndicator:
                     o = dict(o)
                     o["strength"] = float(o.get("strength", 1.0)) * min(2.0, 1.0 / max(sc, 0.3))
                 img = render(bw, bh, f["vis"], f["R"], f["fs"], f["win"], f["fl"], o,
-                             fl_ms=f["FL"], last=f["last"], scale=sc)   # 실제 크기로 바로 그림 (글자·선 선명)
+                             fl_ms=f["FL"], last=f["last"], scale=sc, n_main=max(1, f["n_main"]), avg=f["avg"])   # 실제 크기로 바로 그림 (글자·선 선명)
                 hub.publish(to_png(img, size))
             except Exception as e:                # 그림 오류가 측정을 멈추지 않게
                 self.error = "OBS 그림 오류: %r" % (e,)

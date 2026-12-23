@@ -5,6 +5,8 @@ import copy
 import json
 import os
 import sys
+import threading
+import time
 
 from .tracker import DEFAULT_COLORS
 
@@ -132,6 +134,87 @@ def app_dir():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+FILE_MSGS = []               # 파일 문제 알림 (본체가 상태줄에 띄움)
+_FILE_LOCK = threading.RLock()
+
+
+def load_json(p, ok=lambda d: True):
+    """사용자 자료 읽기. 없으면 None. 깨졌으면 그 파일은 옆에 옮겨 두고(.broken_날짜) 지난번에 멀쩡히 읽은 사본(.bak)을 쓴다.
+    (예전에는 깨진 파일을 빈 값으로 읽고 바로 덮어써서 설정·오답노트 기록이 통째로 사라졌음)"""
+    nm = os.path.basename(p)
+    with _FILE_LOCK:
+        if not os.path.exists(p):
+            return None
+        raw = None
+        for _ in range(40):                      # 백신·동기화 프로그램이 잠깐 잡고 있을 수 있음
+            try:
+                with open(p, "rb") as f:
+                    raw = f.read()
+                break
+            except OSError:
+                time.sleep(0.05)
+        if raw is not None:
+            try:
+                d = json.loads(raw.decode("utf-8-sig"))
+                if not ok(d):
+                    raise ValueError("형식이 다름")
+                try:
+                    _replace_with(p + ".bak", raw)
+                except OSError:
+                    pass
+                return d
+            except ValueError:
+                pass
+        # 깨졌거나 끝내 못 읽음: 원본은 지우지 않고 옮겨 둠
+        kept = ""
+        try:
+            bad = p + time.strftime(".broken_%Y%m%d_%H%M%S")
+            os.replace(p, bad)
+            kept = " (원래 파일은 %s 로 남겨 둠)" % os.path.basename(bad)
+        except OSError:
+            pass
+        try:
+            with open(p + ".bak", "rb") as f:
+                raw = f.read()
+            d = json.loads(raw.decode("utf-8-sig"))
+            if ok(d):
+                _replace_with(p, raw)            # 되살린 내용을 제자리에도 (안 그러면 다음에 켤 때 '파일 없음'이 됨)
+                FILE_MSGS.append("%s 파일이 깨져서 지난번 사본으로 되살렸어요%s" % (nm, kept))
+                return d
+        except (OSError, ValueError):
+            pass
+        FILE_MSGS.append("%s 파일이 깨졌고 사본도 없어서 새로 시작해요%s" % (nm, kept))
+        return None
+
+
+def _replace_with(p, raw):
+    """임시 파일에 다 쓴 뒤 바꿔치기: 저장 도중 꺼져도 예전 파일은 멀쩡하다"""
+    tmp = p + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    for k in range(6):
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:                  # 다른 프로그램이 잠깐 잡고 있음
+            if k == 5:
+                raise
+            time.sleep(0.03)
+
+
+def save_json(p, d, indent=None):
+    """사용자 자료 저장. 실패해도 프로그램은 계속 돌고 상태줄로 알린다. 반환: 성공 여부"""
+    try:
+        with _FILE_LOCK:
+            _replace_with(p, json.dumps(d, ensure_ascii=False, indent=indent).encode("utf-8"))
+        return True
+    except Exception as e:
+        FILE_MSGS.append("%s 파일을 저장하지 못했어요: %r" % (os.path.basename(p), e))
+        return False
+
+
 def config_path():
     return os.path.join(app_dir(), "config.json")
 
@@ -147,14 +230,7 @@ def _merge(base, over):
 
 
 def load():
-    p = config_path()
-    data = {}
-    if os.path.exists(p):
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            data = {}
+    data = load_json(config_path(), lambda d: isinstance(d, dict)) or {}
     # v0.3.0의 자동 영점이 바꿔 놓은 보정값은 되돌린다 (기능 제거)
     if "auto_zero" in data:
         if data.get("auto_zero"):
@@ -214,8 +290,4 @@ def load():
 
 
 def save(cfg):
-    p = config_path()
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, p)
+    return save_json(config_path(), cfg, indent=2)
