@@ -68,6 +68,8 @@ class Matcher:
     # 8B: 사이드(TL/TR) 롱노트의 주황 몸통은 그쪽 절반 레인을 덮는다. 몸통 아래에서 생기는 가짜 노트 판별용
     COVER = {"L1": "TL", "L2": "TL", "L3": "TL", "L4": "TR", "L5": "TR", "L6": "TR"}
     HOLD_PRE = 120.0
+    old_track = False        # 인식 세대 1의 기록을 다시 읽을 때만 True (아래 UNDER_MS 규칙). 겹친 트리거를 레인 노트로 읽지 않게 된(R23) 뒤로는
+                             # 몸통 아래 짝이 진짜라서, 이 규칙을 쓰면 진짜 SLOW가 숨겨짐 (엘레리논 8B: 게임 글자 42개 중 설명 33 → 39)
     UNDER_MS = 125.0 / 3.0   # 몸통 아래 짝을 의심하는 거리 = 노멀 100% 범위. 사용자가 FAST/SLOW 범위를 좁혀도 따라 좁아지지 않게
 
     PHANTOM_MS = 25.0      # 같은 레인에 이보다 가깝게 붙은 도달은 노트가 아님 (실제 채보 최소 간격은 40ms 이상)
@@ -84,7 +86,7 @@ class Matcher:
             arr.append([t, -1.0, is_long, False, nid, False])
             return
         cv = self.COVER.get(ch)
-        under = cv is not None and self.held_since(cv, t, self.HOLD_PRE)
+        under = self.old_track and cv is not None and self.held_since(cv, t, self.HOLD_PRE)
         # 롱노트끼리 25ms 안에 겹친 것: 롱노트 머리를 두 번 잡은 것 → 뒤의 것만 버림
         # (전환 화면 번쩍임으로 보고 앞뒤 0.3초 모든 레인을 지우면, 8B 전 레인 롱노트 동치가 통째로 사라짐)
         if any(abs(a[0] - t) < self.PHANTOM_MS and a[1] >= 0 and (is_long or a[2]) for a in arr[-6:]) \
@@ -329,6 +331,11 @@ def recommend(e: np.ndarray, win: float, bias: float = 0.0, lo=-120, hi=120):
         "margin_early": float(margin_lo),
         "margin_late": float(margin_hi),
     }
+
+
+def signed(v, nd=1):
+    """화면에 보여 줄 오차 글자: 빨리 = +, 늦게 = −. (계산과 저장은 모두 늦게가 +라서 보여 줄 때만 뒤집는다)"""
+    return "%+.*f" % (nd, 0.0 - round(float(v), nd))
 
 
 def histogram(values, lo=-100, hi=100, step=4, win=None):

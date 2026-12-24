@@ -17,6 +17,7 @@ from collections import defaultdict
 import numpy as np
 
 # 패턴 이름·공략 문구·출처·늘 지키면 좋은 것은 글이라 coach_text.py에 따로 둠
+from .analysis import signed
 from .coach_text import SOURCES, TAG_NAME, PAT_TEXT, PAT_SRC, _OUT_CTX_TEXT, GENERAL_TIPS  # noqa: F401
 
 # ------------------------------------------------------------------ 패턴 순서
@@ -298,6 +299,36 @@ def fix_side_swap(arrs, keys, hits, cfg, mode):
 SIDE_COVER = {"L1": "TL", "L2": "TL", "L3": "TL", "L4": "TR", "L5": "TR", "L6": "TR"}
 
 
+def prune_long_tails(arrs, keys, hits, cfg, mode):
+    """8B, 인식 세대 2부터의 곡 끝 정리: 이미 친 롱노트를 그대로 누르고 있는 동안 같은 레인에 또 생긴 짝 없는 롱노트 = 그 롱노트의
+    몸통 조각 → 뺌. '키를 안 눌렀다'는 근거로 쓰지 않는다 (못 친 진짜 노트가 놓침에서 사라지지 않게).
+    반환: (arrs, hits, 뺀 수, 0) — prune_side_fakes와 같은 모양"""
+    if mode != "8B" or not arrs:
+        return arrs, hits, 0, 0
+    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
+    k2c = {str(k).upper(): ch for ch, ks in km.items() for k in ([ks] if isinstance(ks, str) else ks)}
+    heads = defaultdict(set)                     # 레인 → 친 롱노트의 누른 시각
+    for t, ch, lg in arrs:
+        e = hits.get((ch, round(t, 2)))
+        if lg and e is not None:
+            heads[ch].add(round(t + e, 1))
+    spans, cur = defaultdict(list), {}
+    for t, k, dn in sorted(keys):
+        ch = k2c.get(str(k).upper())
+        if not ch:
+            continue
+        if dn:
+            cur.setdefault(ch, t)
+        elif ch in cur:
+            spans[ch].append((cur.pop(ch), t))
+    for ch, a in cur.items():
+        spans[ch].append((a, 1e18))
+    out = [(t, ch, lg) for t, ch, lg in arrs
+           if not (lg and (ch, round(t, 2)) not in hits
+                   and any(a < t <= b and any(abs(a - x) <= 0.2 for x in heads[ch]) for a, b in spans[ch]))]
+    return out, hits, len(arrs) - len(out), 0
+
+
 def prune_side_fakes(arrs, keys, hits, cfg, mode):
     """8B 전용, 곡이 끝난 뒤 채보 정리: 사이드(주황 반폭) 노트 때문에 생긴 가짜 노트를 빼고, 놓친 사이드 노트를 되살린다.
     - 같은 레인 키를 0.12초 넘게 누르고 있는 동안 생긴 노트 = 누르고 있는 롱노트 몸통 → 뺌
@@ -520,7 +551,24 @@ def _robust_mean(v):
 
 
 def fmt(v):
+    """빠름·늦음 오차 (빨리 = +)"""
+    return signed(v)
+
+
+def fmt_gap(v):
+    """누른 간격과 악보 간격의 차이 (길면 +). 빠름·늦음이 아니므로 뒤집지 않음"""
     return "%+.1f" % v
+
+
+# 값에 빠름·늦음 방향이 들어 있는 오답 (지난번과 견줄 때 fmt로 보여 줌)
+_SIGNED_FX = ("bias", "rush", "lag", "jack_drift", "long_press", "drift_song")
+
+
+def _met_txt(fid, m):
+    if isinstance(m, float) and (fid in _SIGNED_FX or (fid.startswith(("pat_", "chord_lane_", "lane_", "hold_", "shape_entry_"))
+                                                       and not fid.startswith("lane_miss_"))):
+        return fmt(m)
+    return m
 
 
 # ------------------------------------------------------------------ 분석
@@ -2422,7 +2470,7 @@ def advise(rep, cfg=None):
                              if fast_ else
                              ["%s을 느린 곡에서 끝까지 일정한 간격으로 치는 연습을 하세요." % nm,
                               "손가락 끝에 힘을 빼고 가볍게 치세요."]),
-                            "악보 간격과 차이 ±3 ms 안 (지금 %s)" % fmt(ru["mean"]), ["rush", "sdvx_phys"], metric=round(ru["mean"], 1)))
+                            "악보 간격과 차이 ±3 ms 안 (지금 %s)" % fmt_gap(ru["mean"]), ["rush", "sdvx_phys"], metric=round(ru["mean"], 1)))
             out[-1]["_pred"] = tsel(sh["t_body"])
         def most(f):
             w_ = sorted(sh["tr"].items(), key=lambda kv: -kv[1][f])
@@ -2475,7 +2523,7 @@ def advise(rep, cfg=None):
                                  "이 두 레인을 오갈 때마다 멈칫해요. 계단이 꺾이는 곳이면 방향을 바꿀 때 손이 늦게 돌아와요."),
                                 ["%s 두 키만 번갈아 일정한 간격으로 치는 연습을 하세요." % (lbl(a_) + "·" + lbl(b_)),
                                  "느린 곡에서 이 두 노트 사이 간격을 소리로 확인하세요."],
-                                "간격 차이 ±3 ms 안 (지금 %s / %s)" % (fmt(v["mean"]), fmt(vr["mean"])), ["sdvx_phys", "bimanual"],
+                                "간격 차이 ±3 ms 안 (지금 %s / %s)" % (fmt_gap(v["mean"]), fmt_gap(vr["mean"])), ["sdvx_phys", "bimanual"],
                                 metric=round(v["mean"], 1), spans_=where_of(sh, (k, kr))))
                 out[-1]["_pred"] = tsel(all_t(sh, (k, kr)))
                 continue
@@ -2489,7 +2537,7 @@ def advise(rep, cfg=None):
                              "이 두 손가락 사이에서 다음 손가락이 늦게 따라와요."),
                             ["%s 두 키만 번갈아 일정한 간격으로 치는 연습을 하세요." % pair_txt(k).replace(" → ", "·"),
                              "느린 곡에서 이 두 노트 사이 간격을 소리로 확인하세요."],
-                            "간격 차이 ±3 ms 안 (지금 %s)" % fmt(v["mean"]), ["sdvx_phys", "bimanual"], metric=round(v["mean"], 1),
+                            "간격 차이 ±3 ms 안 (지금 %s)" % fmt_gap(v["mean"]), ["sdvx_phys", "bimanual"], metric=round(v["mean"], 1),
                             spans_=where_of(sh, (k,))))
             out[-1]["_pred"] = tsel(all_t(sh, (k,)))
 
@@ -2955,7 +3003,7 @@ def review(prev, rep, adv):
             m2 = now[fid]["metric"]
             if met is not None and m2 is not None:
                 better = abs(m2) < abs(met) * 0.8
-                out.append(("남음", title, "지난번 %s → 이번 %s%s" % (met, m2, " (나아지는 중)" if better else "")))
+                out.append(("남음", title, "지난번 %s → 이번 %s%s" % (_met_txt(fid, met), _met_txt(fid, m2), " (나아지는 중)" if better else "")))
             else:
                 out.append(("남음", title, "이번 곡에도 나왔어요"))
         else:
@@ -3379,7 +3427,7 @@ def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=
         if rep.get("rescued"):
             line += " · 확신도가 낮던 노트 %d개를 키 누름으로 확인해 살림" % rep["rescued"]
         L.append(("dim", line + "."))
-    L.append(("dim", "평균 = 치우침(음수 = 일찍), 흔들림 = 일관성. 시간은 첫 노트부터 잰 곡 안 위치예요."))
+    L.append(("dim", "평균 = 치우침(+ = 빨리, - = 늦게), 흔들림 = 일관성. 시간은 첫 노트부터 잰 곡 안 위치예요."))
 
     if rev:
         L.append(("h", "지난 오답 다시 보기"))
@@ -3588,7 +3636,7 @@ def from_session(ses, start=None, end=None):
     arrs, hits, nres = rescue_arrs(arrs, low, keys, hits, ses.cfg, m)
     hits, _ = rematch_free(arrs, keys, hits, ses.cfg, m)
     arrs, hits, _ = fix_side_swap(arrs, keys, hits, ses.cfg, m)
-    arrs, hits, _, _ = prune_side_fakes(arrs, keys, hits, ses.cfg, m)
+    arrs, hits, _, _ = prune_long_tails(arrs, keys, hits, ses.cfg, m)      # 지금 측정은 늘 새 인식 (TRACK_VER)
     js_c = float(ses.cfg.get("judge_setting_ms", 0)) + float(ses.cfg.get("calib_ms", 0.0))
     rep = analyze(arrs, hits, keys, vch, ses.cfg, m, js_c)
     if rep is not None:
@@ -3609,7 +3657,8 @@ def from_song(sg, cfg):
     arrs, hits, nres = rescue_arrs(arrs, sg.get("arrs_low") or [], sg.get("keys") or [], hits, cfg, sg["mode"])
     hits, _ = rematch_free(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
     arrs, hits, _ = fix_side_swap(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
-    arrs, hits, _, _ = prune_side_fakes(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
+    prune = prune_long_tails if int(sg.get("track_ver", 1)) >= 2 else prune_side_fakes      # 예전 기록에는 가짜가 섞여 있음
+    arrs, hits, _, _ = prune(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
     rep = analyze(arrs, hits, sg.get("keys") or [], sg.get("vchg") or [], cfg, sg["mode"], js_c)
     if rep is not None:
         rep["game"] = sg.get("result")

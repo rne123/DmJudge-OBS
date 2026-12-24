@@ -13,6 +13,7 @@ import os
 
 import numpy as np
 
+from .analysis import signed
 from .ind_state import side_w
 
 YELLOW = (255, 236, 120)   # 친 노트 선은 같은 노랑 (최근 것은 색 말고 굵기·길이로 구분)
@@ -202,7 +203,7 @@ def flash_text(kind, j=None):
 
 
 def flash_parts(kind, j, show_lab, show_ms):
-    """범위 밖 글자를 설정대로: "FAST -52.3ms" / "FAST" / "-52.3ms" (숫자는 빠름 -, 느림 +)"""
+    """범위 밖 글자를 설정대로: "FAST +52.3ms" / "FAST" / "+52.3ms" (숫자는 빠름 +, 느림 -)"""
     parts = []
     if show_lab:
         parts.append("FAST" if kind == "fast" else "SLOW")
@@ -254,8 +255,8 @@ def nice_step(R):
 
 
 def ms_text(j):
-    """모든 노트 ms 표시 글자 (빠름 -, 느림 +)"""
-    return "%+.1fms" % float(j)
+    """모든 노트 ms 표시 글자 (빠름 +, 느림 -)"""
+    return signed(j) + "ms"
 
 
 FAST_COL = (90, 200, 255)     # 빠름 (파랑)
@@ -348,8 +349,8 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
         if abs(fs - win) > 0.5 and win < R:
             for v in (-win, win):
                 cv.vline(X(v), mid - 5, mid + 6, (170, 175, 185), 0.6 * k)
-        cv.text("-%d" % round(R), x0 + 1, mid + 14, 10, (150, 156, 168), 0.7 * k, anchor="w", bold=False)
-        cv.text("+%d" % round(R), x1 - 1, mid + 14, 10, (150, 156, 168), 0.7 * k, anchor="e", bold=False)
+        cv.text("+%d" % round(R), x0 + 1, mid + 14, 10, (150, 156, 168), 0.7 * k, anchor="w", bold=False)
+        cv.text("-%d" % round(R), x1 - 1, mid + 14, 10, (150, 156, 168), 0.7 * k, anchor="e", bold=False)
     if base is None:
         if len(_STATIC) > 16:
             _STATIC.clear()

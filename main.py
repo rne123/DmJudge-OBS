@@ -1,23 +1,8 @@
 """디맥 판정 분석기 - 실행 진입점 (Windows)."""
 import multiprocessing as mp
-import queue
+import threading
 import time
-
-
-def set_capture_exclude(root, on):
-    """분석기 창을 화면 캡처(dxcam·GDI·녹화)에서 빼거나(on) 되돌림. 윈도우 10 2004 이상만 됨. 반환: 성공 여부"""
-    try:
-        import ctypes
-        u32 = ctypes.windll.user32
-        try:
-            hwnd = int(root.wm_frame(), 16)           # 제목 표시줄까지 포함한 바깥 창
-        except Exception:
-            u32.GetParent.restype = ctypes.c_void_p
-            hwnd = u32.GetParent(ctypes.c_void_p(root.winfo_id())) or root.winfo_id()
-        u32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        return bool(u32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11 if on else 0x0))
-    except Exception:
-        return False
+from collections import deque
 
 
 _ERR = {"seen": {}, "n": 0}
@@ -86,7 +71,7 @@ def main():
     from dmjudge.session import Session, RESULTS_MSGS
     from dmjudge.ui import App
     from dmjudge.keys_win import key_process_main
-    from dmjudge.capture import capture_process_main, grab_fullscreen
+    from dmjudge.capture import capture_process_main, grab_fullscreen, fs_key
 
     cfg = C.load()
     C.save(cfg)
@@ -95,6 +80,9 @@ def main():
     key_stop, cap_stop = mp.Event(), mp.Event()
     procs = {"key": None, "cap": None}
     nid_base = [-10000000]
+    fs_seen, fs_last = [0], [None]           # 이번 곡에서 읽은 게임 글자 수, 자리 찾기에 넘긴 마지막 글자
+    unread_t = [0.0]
+    ses.autosave = True
 
     class Ctrl:
         def save_cfg(self):
@@ -154,7 +142,49 @@ def main():
             finally:
                 self.start_capture()
 
+        # ---- 튜토리얼: 한 판 치는 동안 기어 위치·영역·노트 모양을 스스로 찾기 (그때만 따로 프로세스를 하나 켬)
+        auto = None                              # (프로세스, 멈춤 신호, 명령 큐, 친 노트 넘김 여부)
+
+        def start_auto(self):
+            from dmjudge.autoset import auto_process_main
+            self.stop_auto()
+            stop, cq = mp.Event(), mp.Queue()
+            p = mp.Process(target=auto_process_main, args=(cap_q, stop, cfg, cq), daemon=True)
+            p.start()
+            self.auto = (p, stop, cq)
+
+        def stop_auto(self):
+            a, self.auto = self.auto, None
+            if a is not None:
+                a[1].set()
+                a[0].join(timeout=2)
+                if a[0].is_alive():
+                    a[0].terminate()
+                    a[0].join(timeout=1)
+
+        def auto_send(self, *m):
+            if self.auto is not None:
+                self.auto[2].put(m)
+
+        def set_geometry(self, g, pos=None):
+            """영역을 바꾸고 캡처를 다시 켬. 이 영역에서 게임 FAST/SLOW 글자 자리를 아직 모르면 이번 곡에서 찾게 함"""
+            if pos and pos != (cfg.get("gear_pos") or "가운데"):
+                C.switch_gear_pos(cfg, pos)      # 앞 위치의 영역을 보관하고, 옮겨 둔 인디케이터도 같은 만큼 옮김
+            cfg["geometry"] = dict(g)
+            cfg.setdefault("geometry_by_pos", {})[cfg.get("gear_pos") or "가운데"] = dict(g)
+            if (cfg.get("fs_pos") or {}).get("key") != fs_key(cfg):
+                cfg["fs_seek"] = True
+            C.save(cfg)
+            ind.update(force=True)
+            self.restart_capture()
+
         def shutdown(self):
+            self.stop_auto()
+            if cfg.get("record_save"):
+                try:
+                    ses.check_unread(time.perf_counter() * 1000.0, close=True)       # 아직 저장 안 된 판
+                except Exception:
+                    log_error("기록 저장")
             ind.close()
             obs.close()
             self.stop_capture()
@@ -288,7 +318,41 @@ def main():
             app.set_status(msg="캡처 다시 연결 실패: %r" % (e,))
 
     def poll():
-        """1ms마다. 안에서 무슨 오류가 나도 다음 차례는 꼭 예약한다 (예전엔 오류 한 번이면 측정이 영영 멎었음)"""
+        """10ms마다 (시간이 지나면 할 일). 키·캡처 소식은 listen이 오는 즉시 깨워서 처리한다.
+        안에서 무슨 오류가 나도 다음 차례는 꼭 예약한다 (예전엔 오류 한 번이면 측정이 영영 멎었음)"""
+        try:
+            run_step()
+        finally:
+            try:
+                root.after(10, poll)
+            except tk.TclError:                # 창을 닫는 중
+                pass
+
+    # 예전에는 1ms마다 소식이 왔는지 물어봐서 아무 일이 없어도 CPU 코어를 0.5개 넘게 썼다 (2026-12-24 실측).
+    # 이제 기다리는 스레드가 소식을 받는 순간 메인 스레드를 깨운다 → 쉬는 동안은 CPU를 거의 안 쓰고, 다음 확인을 기다리지도 않음
+    key_in, cap_in = deque(), deque()
+    in_step = [False]
+
+    def listen(src, dst):
+        while True:
+            try:
+                dst.append(src.get())
+            except Exception:
+                time.sleep(0.01)
+                continue
+            try:
+                root.tk.call("dm_wake")        # 메인 스레드에서 wake()를 부르고 끝날 때까지 기다림
+            except Exception:                  # 창을 닫는 중 등: 받은 것은 남아 있으므로 poll이 처리
+                time.sleep(0.01)
+
+    def wake():
+        if key_in or cap_in:                   # 앞 차례에서 이미 처리했으면 할 일이 없음
+            run_step()
+
+    def run_step():
+        if in_step[0]:                         # 처리 도중에 다시 불림 → 지금 도는 차례나 다음 poll이 처리
+            return
+        in_step[0] = True
         try:
             step()
         except Exception as e:
@@ -299,19 +363,18 @@ def main():
                 except Exception:
                     pass
         finally:
-            try:
-                root.after(1, poll)
-            except tk.TclError:                # 창을 닫는 중
-                pass
+            in_step[0] = False
 
     def step():
         pressed = False
         try:
             while True:
-                m = key_q.get_nowait()
+                m = key_in.popleft()
                 if m[0] == "key":
                     _, kid, down, t = m
-                    if not app.key_event(kid, down):
+                    if down and ctrl.auto is not None:
+                        ctrl.auto_send("key", kid, t)
+                    if not app.key_event(kid, down, t):
                         ses.on_key(kid, down, t)
                         pressed = pressed or bool(down)
                 elif m[0] == "info":
@@ -324,7 +387,7 @@ def main():
                         ses.log("error", str(m[1])[:1500].replace("\n", " | "))
                     except Exception:
                         pass
-        except queue.Empty:
+        except IndexError:
             pass
         if pressed:
             # 누른 순간의 기록은 이미 만들어졌으니 캡처 메시지 처리보다 먼저 바로 그린다
@@ -335,16 +398,31 @@ def main():
                 app.set_status(msg="인디케이터 오류: %r" % (e,))
         try:
             while True:
-                m = cap_q.get_nowait()
+                m = cap_in.popleft()
                 if m[0] == "arr":
                     ses.on_arrival(m[1], m[2], m[3], m[4], m[5], m[6] if len(m) > 6 else None)
                 elif m[0] == "pred":
                     ses.on_pred(m[1], m[2])
                 elif m[0] == "fstext":
                     ses.on_fstext(m[1], m[2])
+                    fs_seen[0] += 1
+                elif m[0] == "fspos":              # 게임 글자 자리를 찾음 (False = 글자가 안 뜨는 설정인 듯): 저장하고 다시 안 찾음
+                    cfg["fs_pos"] = {"key": fs_key(cfg), "pos": m[1] or None}
+                    cfg.pop("fs_seek", None)
+                    C.save(cfg)
+                elif m[0] == "auto":               # 튜토리얼 자동 맞추기 소식
+                    if m[1] == "error":
+                        log_error("자동 맞추기", str(m[2]))
+                    if app.tut is not None:
+                        app.tut.on_auto(m[1], m[2])
                 elif m[0] == "result":
-                    rec = ses.on_result(m[1], m[2])
+                    rec = ses.on_result(m[1], m[2], opened=len(m) > 4 and bool(m[4]))
                     if rec is not None:
+                        # 100% 아닌 노트가 있었는데 게임 글자를 하나도 못 읽음 → 다음 곡에서 한 번만 자리를 찾는다
+                        if fs_seen[0] == 0 and rec["non100"] > 0 and (cfg.get("fs_pos") or {}).get("key") != fs_key(cfg):
+                            cfg["fs_seek"] = True
+                            cmd_q.put(("fsseek",))
+                        fs_seen[0] = 0
                         z = ses.zero
                         zt = ("  · 영점 보정 추천 %+.1f (%d곡)" % (z["best"], z["n"])) if z and z.get("n", 0) >= 3 else \
                              ("  · 영점 추천까지 %d곡 더" % (3 - len(ses.results))) if len(ses.results) < 3 else ""
@@ -368,8 +446,13 @@ def main():
                             rec["game"][0], rec["non100"], rec["brk"], ses.predicted_out(rec), zt, mt,
                             ses.gmode_hint(rec), ("\n" + kh) if kh else ""))
                         app.on_song_end()
+                    ctrl.auto_send("over")
+                    if app.tut is not None:
+                        app.tut.on_result(rec)
                     if len(m) > 3 and m[3] is not None and cfg.get("record_save"):
                         ses.save_record(m[3], m[2], cover=app.window_rect())
+                elif m[0] == "title":              # 곡 이름을 못 읽은 결과 화면을 다시 찍은 것
+                    ses.retitle(m[1], cover=app.window_rect())
                 elif m[0] == "judge":              # 래더·버서스 플레이 화면의 판정 종류 띠
                     msg = ses.on_judge(m[1], m[2])
                     if msg:
@@ -382,20 +465,13 @@ def main():
                         zt = ("  · 영점 보정 추천 %+.1f (%d곡)" % (z["best"], z["n"])) if z and z.get("n", 0) >= 3 else ""
                         if ses.zero_run_on():
                             zt = "  · " + ses.zero_run_text(ses.zero_run_state()).split("\n")[0]
-                        app.set_status(msg="래더 %d라운드 점수 읽음: %s점 (%s쪽, 분석기 예상 %s점)%s  · 래더 곡으로 저장%s" % (
-                            rec["round"], format(rec["score"], ","), "왼" if rec.get("side") == "L" else "오른",
+                        app.set_status(msg="래더 %d라운드 점수 읽음: %s점 (분석기 예상 %s점)%s  · 래더 곡으로 저장%s" % (
+                            rec["round"], format(rec["score"], ","),
                             format(ses.predicted_score(rec) or 0, ","), zt, ses.gmode_hint(rec)) + (
                             ("\n" + ses.key_hint()) if ses.key_hint() else ""))
                         app.on_song_end()
                     if len(m) > 3 and m[3] is not None and cfg.get("record_save"):
                         ses.save_record(m[3], m[2], cover=app.window_rect(), ladder=m[1])
-                elif m[0] == "rpeek":              # 결과 숫자를 읽는 순간: 분석기 창이 숫자를 가리므로 잠깐 투명하게
-                    try:
-                        app.root.attributes("-alpha", 0.0)
-                        app.root.after(650, lambda: app.root.attributes(
-                            "-alpha", float(cfg["ui"].get("alpha", 0.92))))
-                    except Exception:
-                        pass
                 elif m[0] == "cstage":
                     cap_stage[0], cap_stage[1] = m[1], time.perf_counter()
                 elif m[0] == "hb":                 # 캡처 프로세스 살아 있음
@@ -405,21 +481,16 @@ def main():
                     cap_hb[0] = time.perf_counter()
                     app.set_status(msg="화면 캡처가 멈춰서 다시 시작했어요.")
                     root.after(300, ctrl.restart_capture)
-                elif m[0] == "rexcl":              # 결과 화면을 읽는 동안만 분석기 창을 화면 캡처에서 뺌 (깜빡임 없음)
-                    ok = set_capture_exclude(app.root, bool(m[1]))
-                    if m[1]:
-                        ses.log("rexcl", int(ok))
-                        try:
-                            cmd_q.put(("rexcl_ok", ok))
-                        except Exception:
-                            pass
-                elif m[0] == "rhid":               # 미션 결과 화면인데 분석기 창이 오른쪽 숫자를 가림
-                    ses.log("rhid")
-                    app.set_status(msg="분석기 창이 미션 결과 숫자(오른쪽 원 둘레)를 가려서 못 읽고 있어요. "
-                                       "결과 화면에 있는 동안 창을 왼쪽으로 옮기면 바로 읽어요. 미션을 칠 땐 창을 왼쪽에 두세요.")
+                elif m[0] == "rhid":               # 분석기 창이 결과 숫자 자리를 가려서 못 읽는 중
+                    ses.log("rhid", m[2])
+                    app.set_status(msg="분석기 창이 결과 화면의 %s 숫자를 가려서 못 읽고 있어요. 결과 화면이 떠 있는 동안 "
+                                       "창을 %s으로 옮기면 바로 읽어요." % (m[2], "왼쪽" if m[2] == "오른쪽" else "오른쪽"))
+                elif m[0] == "rstat":
+                    ses.log("rstat", *m[1:])
                 elif m[0] == "rfail":              # 곡을 쳤는데 2분 동안 결과 화면을 못 읽음
                     ses.log("rfail", m[2])
-                    app.set_status(msg="방금 곡은 결과 화면을 못 읽었어요 (중간에 나갔다면 괜찮아요). 결과 화면은 디맥을 "
+                    app.set_status(msg="방금 곡은 결과 화면을 못 읽었어요 (중간에 나갔다면 괜찮아요). [기록 저장]이 켜져 있으면 "
+                                       "플레이 기록은 저장돼 있어요. 결과 화면은 디맥을 "
                                        "보더리스 창(또는 전체 화면)으로 켜야 읽어요. 창 모드이거나 분석기 창이 결과 숫자를 "
                                        "가리면 못 읽고, 그러면 영점 추천도 안 나와요.")
                 elif m[0] == "lanes":              # 자동 판별: 곡 초반에 레인 수가 정해짐
@@ -451,7 +522,7 @@ def main():
                         app.set_status(msg="화면 캡처가 끊겨서 다시 연결했어요 (%d번째)" % cap_retry["n"])
                     else:
                         app.set_status(msg="")
-        except queue.Empty:
+        except IndexError:
             pass
         try:
             if ses._garr and ses.check_reopen(time.perf_counter() * 1000.0):
@@ -460,6 +531,18 @@ def main():
             pass
         cap_retry_tick()
         ses.tick()
+        if cfg.get("record_save") and time.perf_counter() - unread_t[0] > 1.0:      # 결과를 못 읽어도 기록은 남게
+            unread_t[0] = time.perf_counter()
+            try:
+                ses.check_unread(unread_t[0] * 1000.0)
+            except Exception:
+                log_error("기록 저장")
+        if cfg.get("fs_seek") and ses.flashes and ses.flashes[-1] is not fs_last[0]:      # 자리 찾는 곡: 범위 밖으로 친 순간을 알림
+            fs_last[0] = ses.flashes[-1]
+            cmd_q.put(("fsgrab", fs_last[0][1]))
+        if getattr(ses, "title_ask", None):
+            ses.title_ask = None
+            cmd_q.put(("title",))
         msgs = getattr(ses, "record_msgs", None)
         while msgs:
             app.set_status(msg=msgs.pop(0))
@@ -480,10 +563,6 @@ def main():
             st_age = round(nowc - cap_stage[1], 2) if cap_stage[1] else None
             ses.log("capdead", pc.exitcode, cap_stage[0], st_age)      # 어느 단계에서 죽었는지 (full/gdi, 몇 초 전)
             app.set_status(msg="화면 캡처가 꺼져서 다시 시작했어요 (코드 %s)." % (pc.exitcode,))
-            try:
-                set_capture_exclude(app.root, False)                  # 결과 읽기 중 빼 둔 분석기 창을 되돌림
-            except Exception:
-                pass
             root.after(10, ctrl.restart_capture)
             if ses.in_song(gap=120000.0):                              # 곡 끝 결과 화면을 아직 못 읽었으면 새 캡처가 이어서 찾게
                 root.after(2500, lambda: cmd_q.put(("resultwatch",)))
@@ -529,11 +608,16 @@ def main():
             last_refresh[0] = now
             try:
                 app.refresh()
+                if app.tut is not None:
+                    app.tut.tick()
             except Exception as e:  # 표시 오류가 측정을 멈추지 않게
                 log_error("표시")
                 app.set_status(msg="표시 오류: %r" % (e,))
 
+    root.tk.createcommand("dm_wake", wake)
     root.after(100, poll)
+    for src, dst in ((key_q, key_in), (cap_q, cap_in)):
+        threading.Thread(target=listen, args=(src, dst), daemon=True).start()
     root.mainloop()
     # 끝낼 때 자식 프로세스(캡처·키 입력)가 남아 있으면 exe 임시 폴더를 못 지워
     # "Failed to remove temporary directory" 경고가 뜬다 → 전부 확실히 정리

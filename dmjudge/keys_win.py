@@ -4,7 +4,7 @@
 - 스캔코드 + E0 플래그로 키를 구분 → 넘패드 6과 → 방향키, NumLock 상태와 무관하게 구분됨
 - 시간은 time.perf_counter() (QPC, 화면 캡처와 같은 시계)
 - 키 반복(누르고 있을 때 반복 입력)은 걸러서 '눌림 시작'만 보냄
-- focus_only가 켜져 있으면 DJMAX 창(제목에 DJMAX) 또는 분석기 자신의 창이 맨 앞에 있을 때만 보냄
+- focus_only가 켜져 있으면 게임 창(제목이 정확히 DJMAX RESPECT V) 또는 분석기 자신의 창이 맨 앞에 있을 때만 보냄
   (다른 프로그램에서 치는 키는 이 프로세스 밖으로 나가지 않음). 게임 프로세스를 열거나 건드리지 않고
   맨 앞 창의 제목만 본다.
 메시지: ("key", key_id, is_down, t_ms), ("focus", 게임 창 여부)
@@ -36,7 +36,7 @@ def key_name(kid: str) -> str:
     return KEY_NAMES.get(kid, kid)
 
 
-GAME_TITLE = "DJMAX"
+from .gamewin import TITLE as GAME_TITLE      # 제목에 DJMAX가 든 인터넷 창은 게임이 아님
 
 
 def run_key_logger(q, stop_evt=None, focus_only=None, allow_pid=None):
@@ -112,7 +112,7 @@ def run_key_logger(q, stop_evt=None, focus_only=None, allow_pid=None):
     title_buf = ctypes.create_unicode_buffer(256)
 
     def focus_ok(t):
-        """맨 앞 창이 DJMAX(제목) 또는 분석기 자신이면 True"""
+        """맨 앞 창이 게임 또는 분석기 자신이면 True"""
         if focus_only is None or not focus_only.value:
             return True
         h = user32.GetForegroundWindow()
@@ -130,7 +130,7 @@ def run_key_logger(q, stop_evt=None, focus_only=None, allow_pid=None):
                     ok = True
                 else:
                     n = user32.GetWindowTextW(h, title_buf, 256)
-                    ok = n > 0 and GAME_TITLE in title_buf.value.upper()
+                    ok = n > 0 and title_buf.value.strip() == GAME_TITLE
                 if len(fg_cache) > 64:
                     fg_cache.clear()
                 fg_cache[key] = (ok, t)

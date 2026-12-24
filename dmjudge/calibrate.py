@@ -69,8 +69,8 @@ def _fit(img, max_w=1500, max_h=850):
     return s
 
 
-def auto_judge_line(img, x0, x1, top, bottom):
-    """영역 아래쪽 30%에서 가로로 길게 밝고 채도 있는 띠(판정선)를 찾아 중앙 y를 반환"""
+def auto_judge_line(img, x0, x1, top, bottom, thick=0.0):
+    """영역 아래쪽 30%에서 가로로 길게 밝고 채도 있는 띠(판정선)를 찾아 중앙 y를 반환. thick(px)보다 얇으면 가려진 것으로 보고 None"""
     y_from = int(top + (bottom - top) * 0.7)
     y_to = min(img.shape[0] - 1, int(bottom + (bottom - top) * 0.1))
     reg = img[y_from:y_to, int(x0):int(x1)]
@@ -88,7 +88,7 @@ def auto_judge_line(img, x0, x1, top, bottom):
             if y - s > bl:
                 best, bl = (s, y - 1), y - s
         y += 1
-    if best is None:
+    if best is None or bl < thick:
         return None
     return y_from + (best[0] + best[1]) / 2.0
 

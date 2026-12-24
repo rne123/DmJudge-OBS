@@ -52,6 +52,17 @@ def difficulty(g):
     return None
 
 
+def difficulty_open(g):
+    """오픈매치 결과 화면(점수 아래 '8B TUNES' 띠 오른쪽 칸)의 난이도. 실제 화면으로 본 것은 SC뿐이라 나머지는 None"""
+    hsv = cv2.cvtColor(g[842:859, 462:515], cv2.COLOR_BGR2HSV)
+    m = (hsv[..., 1] > 120) & (hsv[..., 2] > 150)
+    cols = np.where(m.sum(0) >= 2)[0]
+    if m.sum() < 40 or not len(cols):
+        return None
+    w, h = int(cols.max() - cols.min() + 1), float(np.median(hsv[m][:, 0]))
+    return "SC" if 15 <= w <= 30 and 145 <= h <= 165 else None
+
+
 # ------------------------------------------------------------ 글자 영역 (OCR에 넘길 그림)
 TITLE_ROI = (10, 52, 772, 1500)              # 일반 결과 화면: 맨 위 가운데
 MISSION_TITLE_ROI = (292, 358, 155, 760)      # 미션 결과 화면: 왼쪽 'UniVerse MISSION' 아래 큰 글자 = 미션 이름 (곡 제목 아님)
@@ -119,7 +130,7 @@ if ($engines.Count -eq 0) {
   if ($e -ne $null) { $engines += ,@('user', $e) }
 }
 $out = @()
-foreach ($p in $args) {
+foreach ($p in $env:DMJUDGE_OCR.Split('|')) {
   $f = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($p)) ([Windows.Storage.StorageFile])
   $s = Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
   $d = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder])
@@ -149,11 +160,9 @@ def ocr_windows(images, timeout=20.0):
             p = os.path.join(tmp, "t%d.png" % i)
             cv2.imwrite(p, im)
             paths.append(p)
-        ps = os.path.join(tmp, "ocr.ps1")
-        with open(ps, "w", encoding="utf-8-sig") as f:
-            f.write(_PS)
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                            "-File", ps] + paths, capture_output=True, timeout=timeout,
+        # 명령 글을 그대로 넘김 (스크립트 파일을 만들지 않으므로 실행 정책을 건너뛰는 옵션이 필요 없음)
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS], capture_output=True,
+                           timeout=timeout, env=dict(os.environ, DMJUDGE_OCR="|".join(paths)),
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = r.stdout.decode("utf-8", "replace").strip().lstrip("﻿")
         if not out:
@@ -166,7 +175,7 @@ def ocr_windows(images, timeout=20.0):
     except Exception:
         return None
     finally:
-        for p in paths + [os.path.join(tmp, "ocr.ps1")]:
+        for p in paths:
             try:
                 os.remove(p)
             except OSError:
@@ -215,9 +224,11 @@ def identify_ladder(g, button, bar_y, ocr=ocr_windows):
 def identify(g, button, ocr=ocr_windows):
     """1080p 결과 화면 → {"diff", "title", "song", "sure", "texts"}.
     sure=False면 song은 가장 비슷한 후보(없을 수도 있음)."""
-    from .result_ocr import read_mission
+    from .result_ocr import read_mission, read_open, read
     mission = read_mission(g, need_1080=False) is not None     # 미션 결과 화면: 제목 위치가 다르고 난이도 배지·작곡가가 없음
-    diff = None if mission else difficulty(g)
+    # 오픈매치 결과 화면: 제목·작곡가 자리는 일반 결과 화면과 같고 난이도 자리만 다름
+    opened = not mission and read(g, need_1080=False) is None and read_open(g, need_1080=False) is not None
+    diff = None if mission else difficulty_open(g) if opened else difficulty(g)
     info = {"diff": diff, "title": None, "song": None, "sure": False, "texts": None, "mission": mission}
     roi_ = MISSION_TITLE_ROI if mission else TITLE_ROI
     res = ocr([title_masked(g, roi_), title_gray(g, roi_), composer_gray(g)])
@@ -252,8 +263,39 @@ def identify(g, button, ocr=ocr_windows):
     return info
 
 
+# ------------------------------------------------------------ 재킷 그림으로 곡 찾기
+def _jacket(g):
+    """1080p 결과 화면 제목 왼쪽의 재킷 그림 (밝기를 맞춘 24x24)"""
+    a = cv2.resize(g[17:71, 708:764], (24, 24), interpolation=cv2.INTER_AREA).astype(float)
+    return (a - a.mean()) / (a.std() + 1e-6)
+
+
+def by_jacket(g, d):
+    """기록 폴더 d에 이름이 확실하게 저장된 사진 중 재킷이 같은 곡의 이름 (없으면 None).
+    제목이 알림창 등에 가려도 재킷은 보인다. 사진 253장으로 잰 닮은 정도: 같은 곡 0.997 이상, 다른 곡 0.68 이하"""
+    a, seen = _jacket(g), set()
+    try:
+        names = sorted((n for n in os.listdir(d) if n.lower().endswith((".jpg", ".png"))), reverse=True)
+    except OSError:
+        return None
+    for n in names:
+        p = n[:-4].rsplit("_", 4)                            # 곡이름_8B_SC_날짜_시각
+        if len(p) != 5 or p[1] not in ("4B", "5B", "6B", "8B") or p[2] == "래더" or n.startswith("확인필요_") or p[0] in seen:
+            continue
+        try:
+            im = cv2.imdecode(np.fromfile(os.path.join(d, n), np.uint8), cv2.IMREAD_COLOR)
+            if im is None:
+                continue
+            seen.add(p[0])
+            if float((a * _jacket(to_1080(im))).mean()) > 0.985:
+                return p[0]
+        except Exception:
+            continue
+    return None
+
+
 # ------------------------------------------------------------ 곡 하나만의 진단 기록
-def raw_slice(raw, t0, t1):
+def raw_slice(raw, t0, t1, back=True):
     """세션 원본 기록(raw)에서 곡 하나 부분만 잘라낸다. [기록 불러오기]가 곡을 다시 만들 수 있게
     곡 시작 직전의 마지막 'seg'(곡 바뀜)부터, 레인 판별('lanes')이 조각 안에 없으면 직전 것을 앞에 붙인다."""
     if not raw:
@@ -262,7 +304,7 @@ def raw_slice(raw, t0, t1):
     i0 = bisect.bisect_left(ts, t0)
     i1 = bisect.bisect_right(ts, t1)
     lo = bisect.bisect_left(ts, t0 - 60000.0)
-    for j in range(i0 - 1, lo - 1, -1):     # 곡 시작 전 1분 안의 마지막 곡 바뀜부터
+    for j in range(i0 - 1, lo - 1, -1) if back else ():     # 곡 시작 전 1분 안의 마지막 곡 바뀜부터
         if raw[j][1] in ("seg", "reset"):
             i0 = j
             break
@@ -278,7 +320,9 @@ def raw_slice(raw, t0, t1):
 
 
 def write_raw(path, cfg, rows):
+    from .config import TRACK_VER
     keys = {k: v for k, v in cfg.items() if k not in ("colors",)}
+    keys["track_ver"] = TRACK_VER
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["#cfg", json.dumps(keys, ensure_ascii=False)])
@@ -316,6 +360,16 @@ def blank_cover(frame, cover, monitor=0):
     return out
 
 
+def save_unread(rows, cfg, button):
+    """결과 화면을 못 읽은 판의 기록만 저장 (사진·곡 이름 없음). 반환: 저장한 파일 경로"""
+    d = record_dir(cfg)
+    os.makedirs(d, exist_ok=True)
+    p = _unique(os.path.join(d, "_".join(["확인필요_곡이름모름", button or "모드모름", "결과못읽음",
+                                          time.strftime("%Y%m%d_%H%M")]))) + "_raw.csv"
+    write_raw(p, cfg, rows)
+    return p
+
+
 def save_song(frame, rows, cfg, button, when=None, ocr=ocr_windows, cover=None, ladder=None):
     """결과 화면 + 곡 기록 저장. 반환: (저장한 파일 이름(확장자 없음), 정보 dict)
     ladder: 래더 대기 화면에서 읽은 {"score", "round", "bar_y"} (결과 화면 대신 이 화면을 저장)"""
@@ -323,10 +377,13 @@ def save_song(frame, rows, cfg, button, when=None, ocr=ocr_windows, cover=None, 
     info = identify_ladder(g, button, ladder["bar_y"], ocr) if ladder else identify(g, button, ocr)
     d = record_dir(cfg)
     os.makedirs(d, exist_ok=True)
+    if not info["sure"] and not info.get("mission") and not info.get("ladder"):
+        known = by_jacket(g, d)
+        if known:
+            s = songs.best(known, None, button, info["diff"])
+            info.update(title=known, song=s[0] if s else None, sure=True)
     title = info["title"] or "곡이름모름"
-    name = songs.safe_filename(title)
-    if len(name) > 60:
-        name = name[:60].rstrip()
+    name = _name(title)
     if not info["sure"]:
         name = "확인필요_" + name
     stamp = time.strftime("%Y%m%d_%H%M", time.localtime(when or time.time()))
@@ -343,8 +400,36 @@ def save_song(frame, rows, cfg, button, when=None, ocr=ocr_windows, cover=None, 
         with open(base + ".jpg", "wb") as f:      # 한글 경로도 되게 (cv2.imwrite는 한글 경로에서 실패)
             f.write(buf.tobytes())
     write_raw(base + "_raw.csv", cfg, rows)
+    _level(info, button)
+    return base, info
+
+
+def _name(title):
+    n = songs.safe_filename(title)
+    return n[:60].rstrip() if len(n) > 60 else n
+
+
+def _level(info, button):
     if info.get("song") is not None and info["diff"] and button:
         pi = songs.pattern_info(info["song"], button, info["diff"])
         if pi:
             info["level"], info["floor"], info["tags"] = pi
-    return base, info
+
+
+def retitle(frame, base, button, cfg, stamp, ocr=ocr_windows, cover=None):
+    """같은 결과 화면을 나중에 다시 찍은 것으로 곡 이름만 다시 읽어, 확실하면 저장해 둔 두 파일의 이름을 바꾼다.
+    반환: (파일 이름, 정보). 아직도 확실하지 않으면 정보의 sure가 False이고 파일은 그대로"""
+    g = to_1080(blank_cover(frame, cover, cfg.get("monitor", 0)))
+    info = identify(g, button, ocr)
+    if not info["sure"] or info.get("mission"):
+        info["sure"] = False
+        return base, info
+    new = _unique(os.path.join(os.path.dirname(base), "_".join(
+        [_name(info["title"]), button or "모드모름", info["diff"] or "난이도모름", stamp])))
+    os.rename(base + "_raw.csv", new + "_raw.csv")
+    try:
+        os.rename(base + ".jpg", new + ".jpg")
+    except FileNotFoundError:
+        pass
+    _level(info, button)
+    return new, info
