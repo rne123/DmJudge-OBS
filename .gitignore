@@ -1,0 +1,23 @@
+# 빌드 결과
+build/
+dist/
+*.spec
+
+# 파이썬 캐시·설치 공간
+.venv/
+__pycache__/
+*.pyc
+
+# 개인 기록·설정 (올리지 않음)
+*.csv
+results.json
+config.json
+dumps/
+*.npz
+*.mp4
+error_log.txt
+
+# 자동 사본·깨진 파일·캡처 오류 기록
+*.bak
+*.broken_*
+capture_crash.log

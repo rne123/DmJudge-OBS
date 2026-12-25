@@ -1,30 +1,12 @@
 """디맥 판정 분석기 - 실행 진입점 (Windows)."""
 import multiprocessing as mp
+import os
 import threading
 import time
 from collections import deque
 
-
-_ERR = {"seen": {}, "n": 0}
-
-
-def log_error(where, tb=None):
-    """오류를 error_log.txt에 남긴다. 같은 오류는 한 번만(횟수는 셈), 종류도 30개까지만 → 매 ms 나는 오류로 파일이 커지지 않게"""
-    import traceback
-    txt = tb or traceback.format_exc()
-    _ERR["n"] += 1
-    k = _ERR["seen"].get(txt, 0)
-    _ERR["seen"][txt] = k + 1
-    if k or len(_ERR["seen"]) > 30:
-        return False
-    try:
-        import os
-        from dmjudge.config import app_dir
-        with open(os.path.join(app_dir(), "error_log.txt"), "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), where, txt))
-    except Exception:
-        pass
-    return True
+# numpy가 켜질 때 프로세스마다 계산용 스레드 자리로 메모리 370MB를 예약하던 것을 막음 (큰 행렬 계산이 없어 결과·속도는 같음)
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 
 def only_one():
@@ -42,6 +24,24 @@ def only_one():
         return ctypes.get_last_error() != 183           # ERROR_ALREADY_EXISTS
     except Exception:
         return True
+
+
+def save_unread_pics(pics):
+    """결과를 끝내 못 읽은 판의 화면(JPEG)들을 dumps\\unread_*.jpg로. 이 이름의 옛 파일은 최근 18장만 남김"""
+    import glob
+    from dmjudge.config import app_dir
+    from dmjudge.config import log_error
+    try:
+        d = os.path.join(app_dir(), "dumps")
+        os.makedirs(d, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        for i, b in enumerate(pics):
+            with open(os.path.join(d, "unread_%s_%d.jpg" % (stamp, i)), "wb") as f:
+                f.write(b)
+        for p in sorted(glob.glob(os.path.join(d, "unread_*.jpg")))[:-18]:
+            os.remove(p)
+    except OSError as e:
+        log_error("못 읽은 화면 저장", str(e))
 
 
 def main():
@@ -68,6 +68,7 @@ def main():
     from tkinter import messagebox
 
     from dmjudge import config as C
+    from dmjudge.config import log_error
     from dmjudge.session import Session, RESULTS_MSGS
     from dmjudge.ui import App
     from dmjudge.keys_win import key_process_main
@@ -97,6 +98,7 @@ def main():
             p = mp.Process(target=capture_process_main, args=(cap_q, cap_stop, cfg, cmd_q, nid_base[0]), daemon=True)
             p.start()
             procs["cap"] = p
+            cap_new[0] = True                    # 새 캡처는 아무것도 모름: 곡 끝을 기다리던 중인지와 창 위치를 step에서 알려 줌
 
         def stop_capture(self):
             p = procs.get("cap")
@@ -171,6 +173,7 @@ def main():
             if pos and pos != (cfg.get("gear_pos") or "가운데"):
                 C.switch_gear_pos(cfg, pos)      # 앞 위치의 영역을 보관하고, 옮겨 둔 인디케이터도 같은 만큼 옮김
             cfg["geometry"] = dict(g)
+            cfg.pop("judge_shape", None)         # 다시 맞춤 = 기어를 바꿨을 수 있음: 판정선 모양도 새로 배움
             cfg.setdefault("geometry_by_pos", {})[cfg.get("gear_pos") or "가운데"] = dict(g)
             if (cfg.get("fs_pos") or {}).get("key") != fs_key(cfg):
                 cfg["fs_seek"] = True
@@ -180,6 +183,19 @@ def main():
 
         def shutdown(self):
             self.stop_auto()
+            self.stop_capture()                  # 읽어 둔 결과가 있으면 끝나면서 보냄 → 그것부터 저장
+            closing[0] = True                    # (창이 닫힌 뒤 메인 스레드를 깨우려 하면 소식 하나에 1초씩 멈춤)
+            end = time.time() + 2.0
+            while time.time() < end and not any(m[0] == "bye" for m in list(cap_in)):
+                time.sleep(0.01)
+            for m in list(cap_in):
+                if m[0] == "result":
+                    try:
+                        ses.on_result(m[1], m[2], opened=bool(m[4]))
+                        if m[3] is not None and cfg.get("record_save"):
+                            ses.save_record(m[3], m[2], cover=m[5])
+                    except Exception:
+                        log_error("결과 처리")
             if cfg.get("record_save"):
                 try:
                     ses.check_unread(time.perf_counter() * 1000.0, close=True)       # 아직 저장 안 된 판
@@ -187,7 +203,6 @@ def main():
                     log_error("기록 저장")
             ind.close()
             obs.close()
-            self.stop_capture()
             key_stop.set()
             p = procs.get("key")
             if p is not None:
@@ -220,6 +235,8 @@ def main():
     obs = ObsIndicator(cfg, ses, track_latency=overlay is None)   # OBS 브라우저 소스
     app.indicator = overlay
     app.obs = obs
+
+    cap_new, closing = [False], [False]
 
     class Inds:
         """게임 위 오버레이(일반판만) + OBS 브라우저 소스를 한꺼번에"""
@@ -340,6 +357,8 @@ def main():
             except Exception:
                 time.sleep(0.01)
                 continue
+            if closing[0]:
+                continue
             try:
                 root.tk.call("dm_wake")        # 메인 스레드에서 wake()를 부르고 끝날 때까지 기다림
             except Exception:                  # 창을 닫는 중 등: 받은 것은 남아 있으므로 poll이 처리
@@ -398,6 +417,8 @@ def main():
                 app.set_status(msg="인디케이터 오류: %r" % (e,))
         try:
             while True:
+                if not cap_in:                   # (예전엔 처리 중에 난 IndexError도 '더 없음'으로 보고 조용히 넘어갔음)
+                    break
                 m = cap_in.popleft()
                 if m[0] == "arr":
                     ses.on_arrival(m[1], m[2], m[3], m[4], m[5], m[6] if len(m) > 6 else None)
@@ -410,13 +431,24 @@ def main():
                     cfg["fs_pos"] = {"key": fs_key(cfg), "pos": m[1] or None}
                     cfg.pop("fs_seek", None)
                     C.save(cfg)
+                elif m[0] == "upics":              # 결과를 못 읽은 판의 화면: 이유를 보려고 dumps에 남김 (최근 18장만)
+                    save_unread_pics(m[1])
+                elif m[0] == "jline":              # 판정선 모양을 배움: 저장하고 다음부터는 이것을 씀
+                    cfg["judge_shape"] = m[1]
+                    C.save(cfg)
                 elif m[0] == "auto":               # 튜토리얼 자동 맞추기 소식
                     if m[1] == "error":
                         log_error("자동 맞추기", str(m[2]))
                     if app.tut is not None:
                         app.tut.on_auto(m[1], m[2])
                 elif m[0] == "result":
-                    rec = ses.on_result(m[1], m[2], opened=len(m) > 4 and bool(m[4]))
+                    try:
+                        rec = ses.on_result(m[1], m[2], opened=len(m) > 4 and bool(m[4]))
+                    except Exception:
+                        log_error("결과 처리")
+                        rec = None
+                    if len(m) > 3 and m[3] is not None and cfg.get("record_save"):      # 안내 글보다 먼저: 거기서 오류가 나도 기록은 남음
+                        ses.save_record(m[3], m[2], cover=m[5])
                     if rec is not None:
                         # 100% 아닌 노트가 있었는데 게임 글자를 하나도 못 읽음 → 다음 곡에서 한 번만 자리를 찾는다
                         if fs_seen[0] == 0 and rec["non100"] > 0 and (cfg.get("fs_pos") or {}).get("key") != fs_key(cfg):
@@ -430,7 +462,8 @@ def main():
                             zt = "  · " + ses.zero_run_text(ses.zero_run_state()).split("\n")[0]
                         mt = "  · 미션 곡(하드 판정)으로 저장" if rec.get("mission") else ""
                         if rec.get("excl"):
-                            mt += "  · 분석기가 잡은 노트가 게임보다 많아서(%s) 이 곡은 영점 추천에서 뺐어요" % rec["excl"]
+                            mt += "  · 분석기가 잡은 노트가 게임보다 %s(%s) 이 곡은 영점 추천에서 뺐어요" % (
+                                "적어서" if "-" in rec["excl"] else "많아서", rec["excl"])
                         if rec.get("judge_set"):
                             jn = {"normal": "노멀", "hard": "하드", "max": "맥스"}
                             mt += "  · 게임 결과로 보니 %s 판정이라 %s(±%.2f)로 저장 (설정은 %s)" % (
@@ -449,17 +482,21 @@ def main():
                     ctrl.auto_send("over")
                     if app.tut is not None:
                         app.tut.on_result(rec)
-                    if len(m) > 3 and m[3] is not None and cfg.get("record_save"):
-                        ses.save_record(m[3], m[2], cover=app.window_rect())
                 elif m[0] == "title":              # 곡 이름을 못 읽은 결과 화면을 다시 찍은 것
-                    ses.retitle(m[1], cover=app.window_rect())
+                    ses.retitle(m[1], cover=m[2])
                 elif m[0] == "judge":              # 래더·버서스 플레이 화면의 판정 종류 띠
                     msg = ses.on_judge(m[1], m[2])
                     if msg:
                         app.sync_window_setting()
                         app.set_status(msg=msg)
                 elif m[0] == "lresult":            # 래더: 대기 화면의 라운드 점수
-                    rec = ses.on_ladder_result(m[1], m[2])
+                    try:
+                        rec = ses.on_ladder_result(m[1], m[2])
+                    except Exception:
+                        log_error("래더 결과 처리")
+                        rec = None
+                    if len(m) > 3 and m[3] is not None and cfg.get("record_save"):
+                        ses.save_record(m[3], m[2], cover=m[5], ladder=m[1])
                     if rec is not None:
                         z = ses.zero
                         zt = ("  · 영점 보정 추천 %+.1f (%d곡)" % (z["best"], z["n"])) if z and z.get("n", 0) >= 3 else ""
@@ -470,8 +507,6 @@ def main():
                             format(ses.predicted_score(rec) or 0, ","), zt, ses.gmode_hint(rec)) + (
                             ("\n" + ses.key_hint()) if ses.key_hint() else ""))
                         app.on_song_end()
-                    if len(m) > 3 and m[3] is not None and cfg.get("record_save"):
-                        ses.save_record(m[3], m[2], cover=app.window_rect(), ladder=m[1])
                 elif m[0] == "cstage":
                     cap_stage[0], cap_stage[1] = m[1], time.perf_counter()
                 elif m[0] == "hb":                 # 캡처 프로세스 살아 있음
@@ -505,6 +540,10 @@ def main():
                     ses.on_songstart(m[1], m[2] if len(m) > 2 else None)
                 elif m[0] == "garr":               # '곡 끝' 상태라 캡처가 버린 도달 (키 입력과 맞으면 곡 시작)
                     ses.on_garr(m[1], m[2], m[3], m[4], m[5], m[6] if len(m) > 6 else None)
+                elif m[0] == "wipe":               # 보이던 노트가 한꺼번에 사라짐: 기록만 (곡 끝에 재시작인지 봄)
+                    ses.log("wipe", round(m[1], 2))
+                elif m[0] == "jump":               # 화면이 멈칫했다가 따라잡음: 기록만
+                    ses.log("jump", round(m[1], 2))
                 elif m[0] == "vchg":
                     ses.on_vchg(m[1], m[2], m[3], m[4])
                 elif m[0] == "cap":
@@ -522,15 +561,19 @@ def main():
                         app.set_status(msg="화면 캡처가 끊겨서 다시 연결했어요 (%d번째)" % cap_retry["n"])
                     else:
                         app.set_status(msg="")
-        except IndexError:
-            pass
+        except Exception as e:                   # 이 소식 하나만 버리고, 아래의 측정·저장은 계속
+            if log_error("소식 처리"):
+                app.set_status(msg="측정 중 오류가 나서 error_log.txt에 남기고 계속해요: %r" % (e,))
         try:
             if ses._garr and ses.check_reopen(time.perf_counter() * 1000.0):
                 cmd_q.put(("reopen", ses._reopen_t))
         except Exception:
-            pass
+            log_error("곡 시작 되살림")
         cap_retry_tick()
-        ses.tick()
+        try:
+            ses.tick()
+        except Exception:                        # 측정에서 오류가 되풀이돼도 저장은 되게
+            log_error("측정")
         if cfg.get("record_save") and time.perf_counter() - unread_t[0] > 1.0:      # 결과를 못 읽어도 기록은 남게
             unread_t[0] = time.perf_counter()
             try:
@@ -564,8 +607,11 @@ def main():
             ses.log("capdead", pc.exitcode, cap_stage[0], st_age)      # 어느 단계에서 죽었는지 (full/gdi, 몇 초 전)
             app.set_status(msg="화면 캡처가 꺼져서 다시 시작했어요 (코드 %s)." % (pc.exitcode,))
             root.after(10, ctrl.restart_capture)
-            if ses.in_song(gap=120000.0):                              # 곡 끝 결과 화면을 아직 못 읽었으면 새 캡처가 이어서 찾게
-                root.after(2500, lambda: cmd_q.put(("resultwatch",)))
+        if cap_new[0]:                         # 캡처를 (어떤 이유로든) 새로 켬
+            cap_new[0] = False
+            cover_sent[:] = [None, 0.0]
+            if ses.awaiting_result():          # 치던 중이거나 결과 화면을 아직 못 읽었으면 이어서 찾게
+                cmd_q.put(("resultwatch",))
         if nowc - cover_sent[1] > 1.0:                         # 분석기 창 위치를 캡처에 알림 (결과 숫자를 가리는지)
             cover_sent[1] = nowc
             try:
@@ -645,8 +691,8 @@ def _run_logged():
         try:
             from dmjudge.config import app_dir
             path = os.path.join(app_dir(), "error_log.txt")
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(txt)
+            with open(path, "a", encoding="utf-8") as f:        # 앞서 남긴 오류를 지우지 않게 덧붙임
+                f.write("[%s] 종료\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), txt))
         except Exception:
             path = None
         try:
