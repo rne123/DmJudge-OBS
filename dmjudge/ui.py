@@ -1959,11 +1959,18 @@ class App(GraphDraw):
                 self._btn(r, "업데이트하기" if u.state != "error" else "다시 해 보기", self.on_upd_go, primary=True).pack(side="right", padx=6)
             else:
                 self._btn(r, "다시 확인", u.check).pack(side="right", padx=6)
-            j = back_info()
-            if j:
-                self._btn(r, "이전 버전 v%s(으)로" % j["from"], self.on_upd_back).pack(side="left")
+        self._btn(r, "깃허브로 가기", self.on_upd_page).pack(side="left")
+        j = back_info() if not busy and not song else None
+        if j:
+            self._btn(f, "이전 버전 v%s(으)로 돌아가기" % j["from"], self.on_upd_back).pack(anchor="w", pady=(8, 0))
         b.place(relx=1.0, x=-14, y=56, anchor="ne", width=380)
         b.lift()
+
+    def on_upd_page(self):
+        """직접 보고 받고 싶은 사람: 저장소를 브라우저로"""
+        import webbrowser
+        from .update import page_url
+        webbrowser.open(page_url())
 
     def on_upd_go(self):
         if not self.ses.in_song():

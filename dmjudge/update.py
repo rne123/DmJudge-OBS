@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 MAX_BYTES = 40 * 1024 * 1024
 _BUSY = ("check", "down", "test")
 
@@ -29,6 +29,11 @@ def repo():
 
 def info_url():
     return "https://raw.githubusercontent.com/rne123/%s/main/version.json" % repo()
+
+
+def page_url():
+    """[깃허브로 가기]: 저장소 첫 화면"""
+    return "https://github.com/rne123/%s" % repo()
 
 
 def zip_url():
