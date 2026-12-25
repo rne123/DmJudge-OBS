@@ -220,8 +220,17 @@ class NoteTracker:
             bright[:, self.band[0]:self.band[1]] = False
         vivid = (S_ >= smin) & bright
 
-        def rng(h0, h1):
-            if int(h1) < 0 or int(h0) > 255 or int(h0) > int(h1):
+        def rng(k_):
+            h0, h1 = c[k_ + "_h"]
+            lim = c.get(k_ + "_sv")
+            if lim or int(h0) > int(h1):                # 게임에서 바꾼 색 (wide_colors)
+                m = _hue_in(H, int(h0), int(h1))
+                m &= S_ >= (lim[0] if lim else smin)
+                m &= V >= (lim[1] if lim else vmin)
+                if self.band is not None:
+                    m[:, self.band[0]:self.band[1]] = False
+                return m
+            if int(h1) < 0 or int(h0) > 255:
                 return np.zeros(H.shape, bool)
             m = H <= min(255, int(h1))
             if int(h0) > 0:
@@ -229,8 +238,9 @@ class NoteTracker:
             m &= vivid
             return m
 
-        trig = rng(c["trig_h"][0], c["trig_h"][1])
-        side = rng(c["side_h"][0], c["side_h"][1])
+        trig = rng("trig")
+        side = rng("side")
+        haze_h = c.get("haze_h", (max(0, int(c["trig_h"][0])), 50))      # None: 이 트리거 색에는 쓰지 않음
         haze_box = []
 
         def get_haze():
@@ -238,7 +248,7 @@ class NoteTracker:
             # 필요할 때(반쪽에 트리거 몸통이 있을 때)만 한 번 계산
             if not haze_box:
                 # 노랑 롱노트 몸통(밝기 234~)·노트(255)는 빼고
-                haze_box.append((H >= max(0, int(c["trig_h"][0]))) & (H <= 50) & (S_ >= 60) & (V <= 225) & bright)
+                haze_box.append(_hue_in(H, *haze_h) & (S_ >= 60) & (V <= 225) & bright)
             return haze_box[0]
 
         out = []
@@ -279,6 +289,11 @@ class NoteTracker:
                 n55, nw = self._half_need[h]
                 ok = (cnt >= n55) | ((cnt >= nw) & ((lc3 > 0).sum(0) >= 2))
                 hl = self._half_lanes[h]
+                if hl and c.get(("trig" if k_ == "t" else "side") + "_sv") and ok.any():
+                    # 바꾼 색이 일반 노트와 비슷할 때: 떨어진 일반 노트 두 개(L1+L3)는 반폭 노트가 아님.
+                    # 반폭 노트라면 모든 레인에 그 색이 보이거나 다른 노트가 덮고 있어야 함
+                    for lc_, f_, nd, bs in zip(lc3, hl["full"], hl["need"], self._count(bright[c0:c1] & ~sub, hl["ispan"])):
+                        ok &= (lc_ >= 0.3 * f_) | (bs >= nd)
                 hz = None
                 if hl:
                     # 반폭 노트 위에 일반 노트가 겹친 줄: 반폭 노트 색이 레인 하나를 가장자리까지 꽉 채우고
@@ -316,7 +331,7 @@ class NoteTracker:
                     fl = [f_ for f_ in full if f_ is not None]
                     if fl:
                         ok |= np.logical_or.reduce(fl) & get_cov()
-                    if k_ == "t" and ok.any():
+                    if k_ == "t" and haze_h and ok.any():
                         # 몸통에 키 빔이 겹친 줄: 주황+빔 색이 반쪽 대부분이고 위아래로 몸통과 이어져 있으면 몸통
                         haze = get_haze()[c0:c1]
                         wr = self._count(haze | sub, [(0, n)])[0] >= int(np.ceil(0.55 * n))
@@ -1122,6 +1137,64 @@ DEFAULT_COLORS = {
 }
 
 
+def _hue_in(H, h0, h1):
+    """색상이 h0~h1 안인지. h0 > h1이면 빨강(180 = 0)을 넘어가는 범위"""
+    return (H >= h0) & (H <= h1) if h0 <= h1 else (H >= h0) | (H <= h1)
+
+
+WIDE_RGB = {"S": (0, 255, 230), "T": (240, 0, 88)}         # 게임 기본 색 (사이드 GREEN, 트리거 RED)
+WIDE_HUE = {"T": (160, 175)}                              # 한 노트 안에서 색이 변하는 것의 색상 범위: 기본 트리거는 분홍~빨강 (게임 화면 실측)
+
+
+def _wide_hue(rgb, k):
+    """색 k의 (색상 가운데, 가운데에서 양끝까지, 채도, 밝기)"""
+    h, s, v = (int(x) for x in cv2.cvtColor(np.uint8([[list(rgb[k])[::-1]]]), cv2.COLOR_BGR2HSV)[0, 0])
+    q = (rgb.get("hue") or {}).get(k)
+    if q:
+        w = (int(q[1]) - int(q[0])) % 180
+        return (int(q[0]) + w / 2.0) % 180, w / 2.0, s, v
+    return float(h), 0.0, s, v
+
+
+def _wide_gap(a, b):
+    """두 색의 색상 범위 사이 빈 거리"""
+    d = abs(a[0] - b[0])
+    return min(d, 180 - d) - a[1] - b[1]
+
+
+def wide_color_error(rgb):
+    """이 사이드·트리거 색으로는 노트를 가릴 수 없으면 까닭: 'pale' 흰색·회색 / 'dark' 너무 어두움 / 'same' 두 색이 비슷함"""
+    q = {k: _wide_hue(rgb, k) for k in ("S", "T")}
+    for k in ("S", "T"):
+        if q[k][3] < 80:
+            return "dark", k
+        if q[k][2] < 80:
+            return "pale", k
+    return ("same", "S") if _wide_gap(q["S"], q["T"]) < 7 else None
+
+
+def wide_colors(c, rgb):
+    """게임에서 고른 사이드·트리거 색(RGB, 색이 변하는 노트면 "hue" 범위도)에 맞춘 색 범위를 c에 넣음.
+    색을 정한 적이 없으면: 게임 기본 트리거(분홍~빨강)와 예전부터 보던 붉은 주황을 모두 트리거로 봄"""
+    if not rgb or not all(rgb.get(k) for k in ("S", "T")) or wide_color_error(rgb):
+        if list(c["trig_h"]) == [0, 13]:
+            c["trig_h"] = [155, 13]
+        return c
+    q = {k: _wide_hue(rgb, k) for k in ("S", "T")}
+    w = min(8, int(_wide_gap(q["S"], q["T"]) - 1) // 2)          # 두 색이 가까우면 가운데서 나눔
+    for k, o, n in (("T", "S", "trig"), ("S", "T", "side")):
+        (h, r, s, v), (a, b) = q[k], c[n + "_h"]
+        if a + 3 <= h - r and h + r <= b - 3 and s >= 220 and v >= 220 and _wide_gap(((a + b) / 2.0, (b - a) / 2.0), q[o]) > 8:
+            continue                                              # 원래 범위에 넉넉히 드는 색: 그대로
+        c[n + "_h"] = [int(np.floor(h - r - w)) % 180, int(np.ceil(h + r + w)) % 180]
+        # 노트 하나의 밝기는 가장 밝은 곳의 70%까지 어두워짐 → 고른 색에 맞춰 기준을 낮춤 (높이지는 않음)
+        c[n + "_sv"] = [int(min(c["sat_min"], 0.55 * s)), int(min(c["v_min"], 0.55 * v))]
+        if k == "T":
+            # 키 빔이 겹친 몸통이 노랑~연두로 보이는 것은 붉은 트리거에서 확인한 것: 다른 색에는 쓰지 않음
+            c["haze_h"] = (c[n + "_h"][0], 50) if h <= 42 or h >= 150 else None
+    return c
+
+
 # v0.6.2: 자동 판별을 되살림 (곡 초반에만 쓰고, 정해지면 끔)
 class LaneFinder:
     """화면에 내려오는 노트로 버튼(4/5/6레인)을 알아낸다 (자동 판별).
@@ -1169,8 +1242,10 @@ class LaneFinder:
         H, S, V = cv2.split(cv2.cvtColor(_every(frame[top:occ:3], x0, 2, (x1 - x0 + 1) // 2), cv2.COLOR_BGR2HSV))
         c = self.c
         colored = S >= c["sat_min"]
-        m = (V >= c["v_min"]) & ~(colored & (((H >= c["trig_h"][0]) & (H <= c["trig_h"][1]))
-                                            | ((H >= c["side_h"][0]) & (H <= c["side_h"][1]))))
+        m = V >= c["v_min"]
+        for k in ("trig", "side"):
+            sv = c.get(k + "_sv")
+            m &= ~(_hue_in(H, *c[k + "_h"]) & (S >= sv[0] if sv else colored))
         if self.g.get("mask"):
             a, b = self.g["mask"]
             ra, rb = max(0, int((a - top) // 3)), max(0, int((b - top) // 3) + 1)

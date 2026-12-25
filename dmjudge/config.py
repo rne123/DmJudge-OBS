@@ -62,6 +62,7 @@ DEFAULTS = {
     "window_ms": 41.67,          # MAX 100% 범위 (±) = 2.5/60초 (사용자 결과 화면으로 확인)
     "fs_ms": 41.67,              # FAST/SLOW 범위 (±ms). 이 밖이면 FAST/SLOW로 세고 인디케이터가 반짝임
     "dark_notes": False,         # 어두운/반투명 노트 스킨이면 켜기 (밝기 기준을 낮춤)
+    "wide_rgb": None,            # 게임에서 바꾼 사이드·트리거 색 {"S": [r, g, b], "T": [r, g, b]} (없으면 게임 기본 색)
     "precise": True,             # 정교한 캡처: 노트를 한 번 더 추적해 놓침과 가짜 노트를 줄임 (분석이 조금 무거워짐, precise.py)
     "calib_ms": 0.0,             # 영점 보정값 ([게임 결과로 보정]에서 설정)
     "calib_split": {},           # 버튼별 영점 따로 쓰기 {"4B": True, ...}: 켠 버튼은 calib_btn 값, 나머지는 calib_common

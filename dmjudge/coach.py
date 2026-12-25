@@ -2031,8 +2031,8 @@ def advise(rep, cfg=None):
         out.append(_adv("bias", abs(m) * 2.0, "곡 전체가 %s 치우침" % k, "곡 전체 (패턴과 상관없이 고르게)",
                         "평균 %s ms%s." % (fmt(m), (", 느린 단타에서도 %s ms" % fmt(ref)) if ref is not None else ""),
                         "손 습관보다는 영점(판정 타이밍) 설정과 내 감각이 어긋나 있을 가능성이 커요.",
-                        ["편한 곡 2~3곡에서도 같은 쪽으로 치우치는지 확인하세요.",
-                         "계속 그러면 [영점 보정 (결과 화면)]의 추천값으로 맞추세요.",
+                        ["다른 곡에서도 계속 그러면, 게임의 판정 타이밍을 [판정선] 탭에 나온 추천값으로 바꾸세요.",
+                         "영점을 아직 안 맞췄다면 튜토리얼의 [영점 맞추기]부터 하세요.",
                          "특정 패턴에서만 치우친다면 영점은 건드리지 마세요.",
                          "한 번 맞춘 뒤에는 그날 컨디션이나 곡마다 바꾸지 마세요."],
                         "편한 곡에서 평균 ±2 ms 안 (지금 %s ms)" % fmt(m), ["etterna", "oh_acc", "bandori", "iidx_judge", "iidx_fasttrap"],
@@ -2095,8 +2095,8 @@ def advise(rep, cfg=None):
                                 "평균 %s ms, 한산한 구간 %s ms → %.1f ms 일찍 (노트 %d개). 같은 패턴끼리 비교해도 %.1f ms 일찍."
                                 % (fmt(burst["mean"]), fmt(calm["mean"]), abs(d), burst["n"], abs(ds if ds is not None else d)),
                                 "노트가 몰리면 놓칠까 봐 '시간을 벌려고' 앞당기는 패닉 반응이에요. 일찍 치는 것 ≠ 빠르게 치는 것.",
-                                ["빽빽해질수록 속으로 '여유 있게, 소리에 맞춰'를 떠올리세요.",
-                                 "비슷한 밀도의 쉬운 곡에서 판정선 정중앙을 맞추는 연습을 하세요.",
+                                ["비슷한 밀도의 쉬운 곡에서 판정선 정중앙을 맞추는 연습을 하세요.",
+                                 "빽빽해질수록 속으로 '여유 있게, 소리에 맞춰'를 떠올리세요.",
                                  "이 때문에 영점·판정선을 바꾸지 마세요."],
                                 "빽빽한 구간과 한산한 구간 차이 ±3 ms 안 (지금 %s)" % fmt(d), ["rush", "bandori", "arca_early", "iidx_judge"],
                                 metric=round(d, 1), spans_=sp))
@@ -2177,7 +2177,7 @@ def advise(rep, cfg=None):
                             "두 번째 노트 %s ms → 세 번째 이후 %s ms." % (fmt(J[2]["mean"]), fmt(J[3]["mean"])),
                             ("키를 끝까지 누르고 늦게 떼거나, 힘이 들어가서 누를 때마다 조금씩 밀려요." if lt else
                              "연타가 이어지면 박자보다 빨리 달려요."),
-                            (["가볍게 튕기듯, 작동점 근처에서 치세요. 누르는 힘보다 빨리 떼는 걸 의식하세요.",
+                            (["가볍게 튕기듯 치세요. 누르는 힘보다 빨리 떼는 걸 의식하세요.",
                               "손가락 끝에 힘을 주지 말고 손목 스냅·팔뚝으로 치세요.",
                               "손목·팔뚝이 타는 느낌이면 멈추고 풀어 주세요."] if lt else
                              ["연타 개수를 소리로 세면서 일정한 간격으로 치세요."]),
@@ -2539,7 +2539,7 @@ def advise(rep, cfg=None):
                             "곡 마지막 1/3 (%s 이후)" % mmss(dur * 2 / 3),
                             "흔들림 앞부분 ±%.1f → 뒷부분 ±%.1f ms." % (th3[0]["sd"], th3[2]["sd"]),
                             "지구력이 떨어지거나 집중이 풀려요. 곡 후반이 원래 어려운 곡일 수도 있어요.",
-                            ["지구력은 조금씩 늘리세요.", "손목·팔뚝이 타는 느낌이면 멈추고 풀어 주고, 저리면 그만하세요."],
+                            ["곡 중간의 쉬운 곳에서 손에 힘을 한 번 빼 주세요.", "손목·팔뚝이 타는 느낌이면 멈추고 풀어 주고, 저리면 그만하세요."],
                             "뒷부분 흔들림 ±%.0f ms 이하 (지금 ±%.1f)" % (th3[0]["sd"] * 1.1, th3[2]["sd"]),
                             ["fatigue", "oh_4k", "health", "bms_elma", "iidx_slow"], metric=round(th3[2]["sd"], 1)))
         dm = th3[2]["mean"] - th3[0]["mean"]
@@ -2549,7 +2549,7 @@ def advise(rep, cfg=None):
                             "곡 마지막 1/3 (%s 이후)" % mmss(dur * 2 / 3),
                             "평균 앞부분 %s → 뒷부분 %s ms." % (fmt(th3[0]["mean"]), fmt(th3[2]["mean"])),
                             ("지치면서 손이 처져요." if dm > 0 else "긴장이 쌓이며 서둘러요."),
-                            (["곡 후반에도 손에 힘을 빼고 가볍게 치세요."] if dm > 0 else ["후반에 '여유 있게'를 떠올리세요."]),
+                            (["곡 후반에도 손에 힘을 빼고 가볍게 치세요."] if dm > 0 else ["후반에는 화면보다 음악 박자를 들으면서 치세요."]),
                             "앞뒤 차이 ±3 ms 안 (지금 %s)" % fmt(dm), ["fatigue"] if dm > 0 else ["rush", "choking"],
                             metric=round(dm, 1)))
     st = rep["start"]
@@ -2859,7 +2859,7 @@ def _mname(k, d, mode=None, cfg=None):
     if k == "burst":
         return ("빽빽한 구간에서 늦게 따라감" if late else "빽빽한 구간에서 서둘러 일찍 침",
                 "노트를 미리 읽지 못하고 반응해서 쳐요." if late else "노트가 몰리면 시간을 벌려고 앞당겨요.",
-                ["시선을 조금 위에 고정하고 덩어리로 읽으세요."] if late else ["빽빽해질수록 '여유 있게, 소리에 맞춰'."])
+                ["시선을 조금 위에 고정하고 덩어리로 읽으세요."] if late else ["비슷하게 빽빽한 쉬운 곡에서 판정선 정중앙을 맞추는 연습을 하세요."])
     if k == "hand":
         h = "왼손" if late else "오른손"
         return "%s이 전반적으로 늦음" % h, "두 손 타이밍 차이예요.", ["%s만 박자에 맞추는 연습을 하세요." % h]
@@ -3394,8 +3394,92 @@ def _section_lines(rep, secs=None):
     return L
 
 
+def brief_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=None):
+    """오답노트 첫 화면: 무엇을 · 어디서 · 이렇게 고치기만. 숫자와 표는 report_text([숫자까지 자세히 보기])에"""
+    if not rep:
+        return [("h", "분석할 곡이 없어요"), ("p", "곡을 끝까지 친 뒤에 다시 눌러 주세요.")]
+    said, L = set(), []
+
+    def how(todo, n=2):
+        """할 일을 n개까지. 위에서 이미 한 말은 건너뜀"""
+        new = [d for d in todo if d not in said][:n]
+        said.update(new)
+        for j, d in enumerate(new):
+            L.append(("k", "이렇게 고치기" if j == 0 else "", d))
+    fixes = [x for x in adv if x["kind"] == "fix"]
+    try:
+        secs = loss_sections(rep)
+    except Exception:
+        secs = []
+    win = float(rep["win"])
+    g = rep.get("game")
+    nout = _game_nb(g)[0] if g else sum(1 for x in rep.get("notes") or [] if x["e"] is not None and abs(x.get("er", x["e"])) > win)
+    L.append(("h", "%s · %s" % (title, rep["mode"])))
+    head = "MAX 100%%가 아닌 노트 %d개%s" % (nout, " · BREAK %d개" % _game_nb(g)[1] if g else "")
+    if fixes or secs:
+        L.append(("p", head))
+    else:
+        L.append(("p", head + ("\n따로 고칠 버릇은 안 보여요. 틀린 노트는 그때그때 나온 실수예요." if nout else "\n완벽해요! 고칠 게 없어요.")))
+    if fixes:
+        L.append(("h", "이것부터 고치기"))
+        for i, x in enumerate(fixes[:3]):
+            L.append(("t", "%d. %s" % (i + 1, x["title"])))
+            if x["spans"]:
+                L.append(("k", "어디서", ", ".join(x["spans"][:3])))
+            how(x["todo"])
+    if secs:
+        L.append(("h", "점수를 많이 잃은 곳"))
+        for s_ in secs[:3]:
+            when = "%s~%s" % (mmss(s_["t0"]), mmss(s_["t1"])) if s_["t1"] - s_["t0"] >= 1000 else "%s 부근" % mmss(s_["t0"])
+            L.append(("t", "%s · %s · 약 %s점" % (when, s_["pat"].replace("단타(패턴 밖 노트)", "단타"), format(int(round(s_["loss"], -1)), ","))))
+            pick, extra = None, []
+            try:
+                _, pick, extra = _section_detail(s_["notes"], s_["key"], rep)
+            except Exception:
+                pass
+            d_ = pick if s_["dir"] == "spread" and pick else s_["dir"]
+            pt = PAT_TEXT.get(s_["key"]) or PAT_TEXT["single"]
+            how(list(extra[:1]) + (["이 구간만 연습 모드에서 느린 속도로 반복하세요."] if d_ == "spread" else (pt.get(d_) or pt["late"])[1]), 1)
+    if not fixes and not secs:
+        deep = sorted([x for x in adv if x["kind"] == "deep" and (x.get("cost") or (0, 0))[1] >= TIER_DEEP], key=lambda x: -x["cost"][1])[:2]
+        if deep:
+            L.append(("h", "더 올리고 싶다면"))
+            for x in deep:
+                L.append(("t", x["title"]))
+                how(x["todo"], 1)
+    many = [x for x in _pool_new(pool, fixes) if _mname(x[0], x[1], rep["mode"], cfg)[2]][:3]
+    tr = [x for x in trend or [] if not x[0].startswith("흔들림 추이")]
+    if many or tr:
+        L.append(("h", "여러 곡에서 되풀이되는 것"))
+        for x in many:
+            ti, _, todo = _mname(x[0], x[1], rep["mode"], cfg)
+            L.append(("t", ti))
+            how(todo, 1)
+        for ti, d, c in tr:
+            if ti.startswith("자주"):
+                L += [("t", ti), ("p", d)]
+            elif ti.startswith("곡마다"):
+                L += [("t", ti), ("p", "게임의 판정 타이밍을 [판정선] 탭에 나온 추천값으로 바꾸세요.")]
+            else:
+                L += [("t", "오래 칠수록 정확도가 떨어짐"), ("p", "1~2시간 치면 쉬어 주세요.")]
+    done = [ti for st, ti, _ in rev or [] if st == "해결"][:3]
+    if done:
+        L += [("h", "지난 곡보다 나아진 것")] + [("p", "✓ " + ti) for ti in done]
+    return L
+
+
+def _pool_new(pool, fixes):
+    """여러 곡을 합쳐 본 버릇 중 이번 곡 오답에 이미 나온 것은 뺌"""
+    alias, cur = {"hand": "hand_bias", "burst": ("rush", "lag")}, [x["id"] for x in fixes]
+
+    def shown(k):
+        a_ = alias.get(k, k)
+        return any(c == q or c.startswith(q + "_") for c in cur for q in (a_ if isinstance(a_, tuple) else (a_,)))
+    return [x for x in pool or [] if not shown(x[0])]
+
+
 def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=None):
-    """코치 창에 보여줄 글: [(스타일, 글)]  스타일 = h(제목) t(소제목) p(본문) k(항목 이름) dim(작게) mono(표), src(출처: 본문엔 안 보이고 [근거 자료 보기]에만)"""
+    """[숫자까지 자세히 보기]에 보여줄 글: [(스타일, 글)]  스타일 = h(제목) t(소제목) p(본문) k(항목 이름) dim(작게) mono(표), src(출처: 본문엔 안 보이고 [근거 자료 보기]에만)"""
     L = []
     if not rep:
         return [("h", "분석할 곡이 없어요"),

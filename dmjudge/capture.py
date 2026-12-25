@@ -279,6 +279,8 @@ def colors_of(cfg):
     c = dict(cfg["colors"])
     if cfg.get("dark_notes"):
         c["v_min"] = min(int(c.get("v_min", 140)), 90)
+    from .tracker import wide_colors
+    wide_colors(c, cfg.get("wide_rgb"))                      # 게임에서 바꾼 사이드·트리거 색
     c["ring_merge"] = bool(cfg.get("ring_notes", False))     # 동그란(고리) 노트 스킨: 위·아래 테두리 조각 합치기
     return c
 

@@ -731,6 +731,7 @@ class App(GraphDraw):
         ln.pack(fill="x", padx=16, pady=(0, 6))
         seg = tk.Frame(ln, bg=pal.CARD, highlightthickness=1, highlightbackground=pal.LINE)
         seg.pack(side="left")
+        self._seg = seg
         look.round_card(seg, pal.BG, 8)          # 버튼보다 먼저 (귀퉁이 그림이 버튼을 덮지 않게)
         self.mode_btns = {}
         for val, txt in (("4B", "4B"), ("5B", "5B"), ("6B", "6B"), ("8B", "8B"), ("auto", "자동")):
@@ -871,6 +872,7 @@ class App(GraphDraw):
         self.cv_line.bind("<Configure>", lambda e: self._draw_line())
         h = tk.Frame(b, bg=pal.CARD)
         h.pack(fill="x", pady=(8, 0))
+        self._judgerow = h
         self._lbl(h, "게임 판정", 10).pack(side="left", padx=(0, 10))
         self.judge_btns = {}
         for n, _ in self._fs_presets():
@@ -925,6 +927,7 @@ class App(GraphDraw):
         b = self._card(t)
         h = tk.Frame(b, bg=pal.CARD)
         h.pack(fill="x")
+        self._reccard = b
         self.lbl_rec_t = self._lbl(h, "추천 판정 타이밍", 10, True, pal.DIM)
         self.lbl_rec_t.pack(side="left")
         self.lbl_now = self._lbl(h, "", 9, fg=pal.DIM)
@@ -1141,6 +1144,7 @@ class App(GraphDraw):
         self.var_its = tk.IntVar(value=int(round(float(io.get("text_scale", 1.0)) * 100)))
         if not self.obs_edition:
             b = self._card(t, "기어 위 인디케이터", "친 노트가 얼마나 빨랐는지·늦었는지 게임 위에 바로 보여줘요.")
+            self._indcard = b
             f3 = WrapFrame(b, bg=pal.CARD)
             f3.pack(fill="x")
             f3.add(self._ck(f3, "켜기", self.var_ind, self.on_indicator), 0, 10)
@@ -1163,6 +1167,8 @@ class App(GraphDraw):
         self.var_ibar = tk.IntVar(value=1 if io.get("bar", True) else 0)
         self.var_iswap = tk.IntVar(value=1 if io.get("swap_colors", False) else 0)
         b = self._card(t, "모양")
+        if self.obs_edition:
+            self._indcard = b
         for txt, var, lo, hi, inc, fmt in (("선이 남는 시간 (초)", self.var_in, 0.5, 10, 0.5, "%.1f"),
                                            ("글자가 남는 시간 (초)", self.var_fl, 0.3, 5, 0.1, "%.1f"),
                                            ("글자 크기 %", self.var_its, 50, 250, 10, "%.0f")):
@@ -1270,7 +1276,8 @@ class App(GraphDraw):
         cg.bind("<<ComboboxSelected>>", lambda e: self.on_gear_pos())
         self._para(b, "게임 설정과 같게 골라요. 위치마다 영역 보정을 따로 기억하고, 처음 고른 위치는 화면 폭의 1/3만큼 "
                       "옮겨서 시작해요. 어긋나면 그 위치에서 [영역 보정]을 해 주세요.").pack(fill="x")
-        b = self._card(t, "노트 스킨", "해당되는 것만 켜 주세요. 보통 스킨이면 모두 꺼 두면 돼요.")
+        self._scrcard = b
+        b = self._skincard = self._card(t, "노트 스킨", "해당되는 것만 켜 주세요. 보통 스킨이면 모두 꺼 두면 돼요.")
         f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x")
         self.var_dark = tk.IntVar(value=1 if self.cfg.get("dark_notes") else 0)
@@ -1279,6 +1286,20 @@ class App(GraphDraw):
         for txt, var, cmd in (("어두운 노트", self.var_dark, self.on_dark), ("동그란 노트", self.var_ring, self.on_ring),
                               ("판정 이펙트가 큰 스킨", self.var_big, self.on_big)):
             f.add(self._ck(f, txt, var, cmd), 0, 12)
+        r = self._row(b, "사이드·트리거 색")
+        r.pack_configure(pady=(10, 0))
+        self._wide_sw = {}
+        for k, name in (("S", "사이드"), ("T", "트리거")):
+            self._wide_sw[k] = s = tk.Button(r, text=name, width=7, font=(FONT, 9), bd=0, relief="flat", cursor="hand2",
+                                             command=lambda k=k: self.on_wide_pick(k))
+            s.pack(side="left", padx=(0, 6))
+        self.btn_wide = self._btn(r, "게임에서 읽기", self.on_wide_read)
+        self.btn_wide.pack(side="left", padx=(6, 6))
+        self._btn(r, "기본 색", lambda: self.set_wide(None)).pack(side="left")
+        self.lbl_wide = self._para(b, self.WIDE_TIP)
+        self.lbl_wide.pack(fill="x")
+        self._wide_job = None
+        self._paint_wide()
         b = self._card(t, "정교한 캡처", "겹친 노트와 몰려오는 노트를 더 꼼꼼히 따라가요. 켜 두는 걸 권해요. "
                                "컴퓨터가 버거우면 꺼 보세요. 끄면 예전 방식 그대로예요.")
         self.var_precise = tk.IntVar(value=1 if self.cfg.get("precise", True) else 0)
@@ -1537,6 +1558,82 @@ class App(GraphDraw):
                             activebackground=pal.SOFT if auto else pal.OKC)
             else:
                 b.configure(bg=pal.CARD, fg=pal.DIM, activebackground=pal.BTN_ON, activeforeground=pal.FG)
+
+    WIDE_TIP = ("게임에서 색을 바꿨다면 [게임에서 읽기]를 누르고, 게임 설정에서 사이드 노트·L & R 노트 색을 고르는 화면을 띄워 주세요. "
+                "색 칸을 눌러 직접 골라도 돼요.")
+    WIDE_BAD = {"pale": "흰색·회색에 가까운 %s 색은 일반 노트와 구별할 수 없어요. 게임에서 다른 색으로 바꿔 주세요.",
+                "dark": "%s 색이 너무 어두워서 알아볼 수 없어요. 게임에서 더 밝은 색으로 바꿔 주세요.",
+                "same": "사이드와 트리거 색이 너무 비슷해요. 게임에서 둘 중 하나를 다른 색으로 바꿔 주세요."}
+
+    def _paint_wide(self):
+        from .tracker import WIDE_RGB
+        cur = self.cfg.get("wide_rgb") or {}
+        for k, s in self._wide_sw.items():
+            q = cur.get(k) or WIDE_RGB[k]
+            bg = "#%02x%02x%02x" % tuple(int(x) for x in q)
+            fg = "#000000" if 0.3 * q[0] + 0.59 * q[1] + 0.11 * q[2] > 120 else "#ffffff"
+            s.configure(bg=bg, fg=fg, activebackground=bg, activeforeground=fg)
+
+    def set_wide(self, rgb):
+        """사이드·트리거 색을 정함 (None: 게임 기본 색). 가릴 수 없는 색이면 까닭을 알리고 그대로 둠"""
+        from .tracker import wide_color_error
+        self._wide_stop()
+        bad = rgb and wide_color_error(rgb)
+        if bad:
+            m = self.WIDE_BAD[bad[0]]
+            self.lbl_wide.configure(text=m % {"S": "사이드", "T": "트리거"}[bad[1]] if "%s" in m else m, fg=pal.FG)
+            return False
+        self.cfg["wide_rgb"] = dict({k: [int(x) for x in rgb[k]] for k in ("S", "T")},
+                                    hue={k: [int(x) for x in h] for k, h in (rgb.get("hue") or {}).items()}) if rgb else None
+        self._paint_wide()
+        self.lbl_wide.configure(text="이 색으로 노트를 찾아요. 일반 노트와 비슷한 색이면 가끔 헷갈릴 수 있어요." if rgb else self.WIDE_TIP, fg=pal.DIM)
+        self.ctrl.save_cfg()
+        self.schedule_restart()
+        return True
+
+    def on_wide_pick(self, k):
+        from tkinter import colorchooser
+        from .tracker import WIDE_HUE, WIDE_RGB
+        cur = dict(self.cfg.get("wide_rgb") or dict(WIDE_RGB, hue=WIDE_HUE))
+        q = colorchooser.askcolor("#%02x%02x%02x" % tuple(cur[k]), parent=self.root, title="사이드 색" if k == "S" else "트리거 색")[0]
+        if q:
+            self.set_wide(dict(cur, **{k: [int(x) for x in q], "hue": {o: h for o, h in (cur.get("hue") or {}).items() if o != k}}))
+
+    def _wide_stop(self):
+        if self._wide_job is not None:
+            self.root.after_cancel(self._wide_job)
+            self._wide_job = None
+        self.btn_wide.configure(text="게임에서 읽기")
+
+    def on_wide_read(self):
+        if self._wide_job is not None:
+            self._wide_stop()
+            self.lbl_wide.configure(text=self.WIDE_TIP, fg=pal.DIM)
+            return
+        self.btn_wide.configure(text="그만 읽기")
+        self.lbl_wide.configure(text="게임의 색 고르는 화면을 기다리는 중이에요. 오른쪽 미리보기의 노트가 디맥냥이 창에 가려지지 않게 해 주세요.", fg=pal.FG)
+        self._wide_poll(80, None)
+
+    def _wide_poll(self, left, last):
+        """0.75초마다 화면 한 장을 보고, 두 번 이어서 같은 색이면 그 색으로 정함. 1분 동안 못 찾거나 노래를 치기 시작하면 그만둠"""
+        from .calibrate import read_note_colors
+        from .capture import gdi_grab_screen
+        from .gamewin import game_in_front
+        self._wide_job = got = None
+        if left <= 0 or self.ses.playing():
+            self._wide_stop()
+            self.lbl_wide.configure(text="색을 읽지 못했어요. 색 칸을 눌러 게임과 같은 색을 직접 골라 주세요.", fg=pal.FG)
+            return
+        try:
+            img = gdi_grab_screen() if game_in_front() else None
+            got = read_note_colors(img) if img is not None else None
+        except Exception:
+            pass
+        if got and got == last:
+            if self.set_wide(got):
+                self.lbl_wide.configure(text="색을 읽었어요. " + self.lbl_wide.cget("text"))
+            return
+        self._wide_job = self.root.after(750, lambda: self._wide_poll(left - 1, got))
 
     def on_dark(self):
         self.cfg["dark_notes"] = bool(self.var_dark.get())
@@ -2857,7 +2954,7 @@ class RecordViewer(GraphDraw):
 
 
 class CoachWindow:
-    """오답노트 창: 어디서 · 무엇이 틀렸나 · 부족한 점 · 이렇게 고치기 · 다음 목표"""
+    """오답노트 창: 첫 화면은 무엇을 · 어디서 · 이렇게 고치기만, [숫자까지 자세히 보기]를 누르면 수치와 표까지"""
 
     def __init__(self, app, make=None, cfg=None, title=None):
         """make: 보고서를 만드는 함수 (없으면 측정 중인 세션의 마지막 곡). 계산은 별도 스레드에서 해서 창이 멈추지 않는다"""
@@ -2901,9 +2998,11 @@ class CoachWindow:
         self.btn_tip = Btn(fb, text="리듬게임 팁 펼치기", command=self.toggle_tips, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9), padx=8)
         self.btn_tip.pack(side="right")
-        tk.Label(fb, text="플레이 중에는 계산하지 않아요 (곡이 끝난 뒤에만)", bg=pal.BG, fg=pal.DIM,
-                 font=(FONT, 8)).pack(side="left")
-        self.src_on = self.tips_on = False   # 근거 자료를 보는 중 / 오답노트 끝에 팁을 펼침
+        self.btn_num = Btn(fb, text="숫자까지 자세히 보기", command=self.toggle_num, bg=pal.BTN, fg=pal.FG,
+                                 relief="flat", font=(FONT, 9), padx=8)
+        self.btn_num.pack(side="left")
+        self.src_on = self.tips_on = self.num_on = False   # 근거 자료 / 오답노트 끝에 팁 / 수치와 표
+        self.brief = self.lines
         self.render(self.lines)
         threading.Thread(target=self._work, args=(title,), daemon=True).start()
         self._wait()
@@ -2922,10 +3021,11 @@ class CoachWindow:
                     rev = coach.review(prev, rep, adv) if prev else None
                     trend, _ = coach.trend_advice(ses.coach_hist, rep["mode"])
                     pool = coach.pooled(ses.coach_hist, rep["mode"])
-            self._got = coach.report_text(rep, adv, self.cfg, trend=trend, title=title, rev=rev, pool=pool)
+            kw = dict(trend=trend, title=title, rev=rev, pool=pool)
+            self._got = coach.brief_text(rep, adv, self.cfg, **kw), coach.report_text(rep, adv, self.cfg, **kw)
         except Exception as ex:
             C.log_error("오답노트 창")
-            self._got = [("h", "오답노트"), ("p", "분석하지 못했어요: %r" % (ex,))]
+            self._got = ([("h", "오답노트"), ("p", "분석하지 못했어요: %r" % (ex,))],) * 2
 
     def _wait(self):
         if not self.top.winfo_exists():
@@ -2933,7 +3033,7 @@ class CoachWindow:
         if self._got is None:
             self.top.after(30, self._wait)
             return
-        self.lines = self._got
+        self.brief, self.lines = self._got
         self._draw_view()
 
     def render(self, lines, add=False):
@@ -2966,6 +3066,10 @@ class CoachWindow:
         self.src_on = not self.src_on
         self._draw_view()
 
+    def toggle_num(self):
+        self.num_on, self.src_on = not self.num_on or self.src_on, False
+        self._draw_view()
+
     def toggle_tips(self):
         """오답노트 끝에 리듬게임 팁을 펼치고 그 자리로 옮긴다. 접으면 보던 자리로"""
         if self.src_on:                      # 근거 자료를 보던 중이면 오답노트로 돌아가 펼친 채로
@@ -2983,7 +3087,8 @@ class CoachWindow:
         self.btn_tip.configure(text="리듬게임 팁 접기" if self.tips_on and not self.src_on else "리듬게임 팁 펼치기")
         if self.src_on:
             return self.render(self.coach.sources_text(self.lines))
-        self.render(self.lines)
+        self.btn_num.configure(text="간단히 보기" if self.num_on else "숫자까지 자세히 보기")
+        self.render(self.lines if self.num_on else self.brief)
         if self.tips_on:
             at = self.tx.index("end-1c")
             self.render(self.coach.tips_text(), add=True)

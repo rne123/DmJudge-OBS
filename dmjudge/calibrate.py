@@ -55,6 +55,62 @@ def _with_banner(img, lines):
     return np.concatenate([b, img], 0), b.shape[0]
 
 
+def read_note_colors(img):
+    """게임 설정(PLAY HUD SETTINGS)의 노트 색 화면에서 오른쪽 미리보기의 사이드·트리거 색을 읽음.
+    반환 {"S": [r, g, b], "T": [r, g, b], "hue": {"S": [처음, 끝], "T": [처음, 끝]}} 또는 None (그 화면이 아님).
+    hue: 한 노트 안에서 색이 변하므로(기본 트리거는 분홍~빨강) 색상의 범위도 잼. 자리는 1080 높이 화면에서 잰 값, 좌우로는 어디에 있어도 됨"""
+    k = img.shape[0] / 1080.0
+
+    def cut(y0, y1):
+        a = img[int(y0 * k):max(int(y0 * k) + 1, int(y1 * k))]
+        if abs(k - 1.0) > 1e-3:
+            a = cv2.resize(a, (int(round(a.shape[1] / k)), a.shape[0]), interpolation=cv2.INTER_NEAREST)
+        return a, cv2.cvtColor(a, cv2.COLOR_BGR2HSV).astype(np.int16)
+
+    def off(h, ref):
+        return (h - ref + 90) % 180 - 90
+
+    def same(ln, x0, x1, ref=None):
+        """x0~x1이 비슷한 색으로 찼는지. 반환: 가운데 색상 (옅은 색이면 -1) 또는 None"""
+        q = ln[1][0, x0:x1]
+        if (q[:, 2] >= 40).mean() < 0.97:
+            return None
+        if np.median(q[:, 1]) < 80:                       # 흰색·회색에 가까운 색: 색상은 뜻이 없음
+            return -1 if (q[:, 1] < 100).mean() >= 0.97 and np.ptp(np.percentile(q[:, 2], (3, 97))) < 110 and ref in (None, -1) else None
+        if ref == -1:
+            return None
+        if ref is None:
+            m = int(q[len(q) // 2, 0])
+            ref = (m + int(np.median(off(q[:, 0], m)))) % 180
+        return ref if ((np.abs(off(q[:, 0], ref)) <= 14) & (q[:, 1] >= 60)).mean() >= 0.97 else None
+
+    def look(y0, y1, x0, x1, ref):
+        a, h = (z[:, x0:x1].reshape(-1, 3) for z in cut(y0, y1))
+        v = h[:, 2]
+        rgb = [int(round(float(x))) for x in np.median(a[v >= np.percentile(v, 85)], 0)[::-1]]
+        if ref < 0:
+            return rgb, None
+        lo, hi = np.percentile(off(h[h[:, 1] >= 60][:, 0], ref), (1, 99))
+        return rgb, [int(np.floor(ref + lo)) % 180, int(np.ceil(ref + hi)) % 180]
+    mid, up, dn, tr, over, under, gap = (cut(y, y) for y in (307, 272, 342, 640, 250, 362, 612))
+    hit = []                                          # 이어서 맞는 자리들 → 그 가운데가 정확한 자리 (테두리 색이 섞이지 않게)
+    for x in range(0, mid[0].shape[1] - 480, 2):
+        if hit and x - hit[-1][0] > 2:
+            break
+        s = same(mid, x + 8, x + 232)
+        if s is None or any(same(ln, a, b, s) is None for ln, a, b in ((mid, x + 248, x + 472), (up, x + 8, x + 232), (dn, x + 248, x + 472))):
+            continue
+        t = same(tr, x + 248, x + 456)
+        if t is None or any(same(ln, x + 248, x + 456, r) is not None for ln, r in ((over, s), (under, s), (gap, t))):
+            continue
+        hit.append((x, s, t))
+    if not hit:
+        return None
+    x, s, t = hit[len(hit) // 2]
+    (sc, sh), (tc, th) = look(272, 342, x + 12, x + 228, s), look(632, 648, x + 252, x + 452, t)
+    return {"S": sc, "T": tc, "hue": {k_: h for k_, h in (("S", sh), ("T", th)) if h}}
+
+
 CAL_TIPS1 = ["① 플레이 영역을 마우스로 드래그하세요",
              "가로: 1번 레인 왼쪽 끝 ~ 마지막 레인 오른쪽 끝  ·  세로: 노트가 내려오는 맨 위 ~ 판정선",
              "게임은 노트가 없는 화면(곡 고르기·일시정지 등)을 띄워 두세요  ·  Enter = 확인,  C = 취소"]
