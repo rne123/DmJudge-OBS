@@ -367,11 +367,6 @@ def histogram(values, lo=-100, hi=100, step=4, win=None):
     return edges, h
 
 
-# 영점 거울 해를 게임 FAST/SLOW 글자로 가를 때: 실시간 글자 짝짓기는 틀린 노트에 붙는 일이 많아서(실측 절반 가까이) 보수적으로
-LAB_SIGMA = 5.0
-LAB_NOISE = 0.3
-LAB_MIN = 8
-LAB_MARGIN = 4.0
 # 곡마다 추가 흔들림(추적 오류 곡·결과 숫자와 안 맞는 노트): 분산에 더함. 0이면 예전과 같음.
 # 사용자 22곡 실측: 예전(0, 0)은 3~5곡일 때 "95% 범위"에 실제 값이 66~68%만 들어갔음 → (0.5, 0.2)로 95~98%
 OVER_A = 0.5
@@ -434,30 +429,65 @@ def _erf_np(x):
     return s_ * y
 
 
-def _out_curves(e, ks, step, win, sigma, brk, phi):
-    """영점 K(ks)마다 '범위 밖 개수'의 기댓값 mu와 분산(노트 몫) — 히스토그램 x 확률 곡선의 상관을 FFT로.
-    예전 계산(노트마다 범위 근처면 오차 함수, 멀면 0/1)과 같은 값 (노트 위치를 0.05ms 칸으로 반올림하는 차이만)"""
-    if len(e) == 0:
-        z = np.zeros(len(ks))
-        return z, z
-    j0 = int(np.floor(e.min() / step)) - 1
-    idx = np.round(e / step).astype(np.int64) - j0
-    h = np.bincount(idx).astype(float)                   # h[j] = 위치 (j0 + j) * step 인 노트 수
-    nk, nh = len(ks), len(h)
-    # 확률 곡선을 d = (j0 + j) * step + ks[i] 자리마다: 칸 번호 m = i + j, d_m = j0*step + ks[0] + m*step
-    g = j0 * step + ks[0] + np.arange(nk + nh - 1) * step
-    ad = np.abs(g)
-    P = 1.0 - (phi((win - g) / sigma) - phi((-win - g) / sigma))
-    near = np.abs(ad - win) < 6 * sigma
-    P = np.where(near, P, np.where((ad > win) & (ad <= brk), 1.0, 0.0))   # 멀면 정확히 0/1 (예전과 같게)
-    Q = P * (1.0 - P)
-    n = 1
-    while n < nk + 2 * nh:
-        n *= 2
-    hr = np.fft.rfft(h[::-1], n)
-    mu = np.fft.irfft(np.fft.rfft(P, n) * hr, n)[nh - 1:nh - 1 + nk]
-    pv = np.fft.irfft(np.fft.rfft(Q, n) * hr, n)[nh - 1:nh - 1 + nk]
-    return np.clip(mu, 0.0, None), np.clip(pv, 0.0, None)
+TEXT_Q = (0.0, 0.3, 0.5, 0.7, 0.8, 0.9, 0.97)      # 100% 아닌 노트에 뜬 게임 글자를 읽어 그 노트에 붙였을 비율 후보 (0 = 글자를 못 쓰는 곡)
+TEXT_R = (0.0003, 0.002, 0.01)                     # 엉뚱한 노트에 글자가 붙는 비율 후보 (노트당)
+# 아래 둘은 PC마다 다르고 미리 알 수 없는 값이라 하나로 박지 않는다. 후보마다 계산해 그 사람이 친 곡들에 맞는 만큼만 믿는다.
+# (한 사람 기록에서 구한 1.5와 0.75로 박아 두었을 때, 키를 60Hz로 받는 가상 PC에서는 '95% 범위'에 정답이 절반만 들었음)
+ZERO_SIGMA = (0.5, 1.5, 2.5, 4.0, 6.0)             # 노트마다의 측정 흔들림(ms): 화면 주사율, 게임이 키를 확인하는 간격, 느린 배속
+ZERO_DRIFT = (0.25, 0.75, 1.5, 3.0)                # 곡마다 진짜 영점이 다른 정도(ms). 한 곡만으로는 알 수 없어서 두 판째부터 범위가 확 좁아진다
+ZERO_STEP = 0.25                                   # 영점 후보 간격(ms)
+
+
+def _phi(x):
+    return 0.5 * (1.0 + _erf_np(np.asarray(x, float) / 2.0 ** 0.5))
+
+
+def _song_ll(e, lab, n, win, kc):
+    """곡 하나의 (로그 우도 [흔들림 후보, 영점 kc], 영점별 100% 아닌 개수 기댓값). 곡이 끝난 뒤에만 부름.
+    노트마다 '게임 FAST/SLOW 글자가 떴다 / 안 떴다'와 결과 화면 개수 n을 한 번에 본다. 분석기는 범위 밖이라는데 글자가 없거나
+    그 반대인 노트가 영점을 가장 많이 좁힌다. 글자를 읽은 비율(TEXT_Q)과 엉뚱하게 붙는 비율(TEXT_R)은 모르는 값이라 고르게 평균낸다.
+    개수는 '글자로 이미 본 노트'를 뺀 나머지에만 맞춰서 같은 노트를 두 번 세지 않는다. n이 None(래더)이면 글자만.
+    (결과 화면의 90% · 80% … 칸별 개수도 시험했는데 거의 안 좁혀지고, 멀리 튄 노트 때문에 틀린 값을 확신한 곡이 있어 안 씀)"""
+    b = np.round(e / ZERO_STEP).astype(int)
+    b0, nk = int(b.min()), len(kc)
+    g = np.arange(b0, int(b.max()) + nk) * ZERO_STEP + kc[0]      # 나올 수 있는 게임 오차 전부
+    H = [np.bincount(b[c] - b0, minlength=len(g) - nk + 1).astype(float) for c in (lab < 0, lab > 0, lab == 0)]
+    row = np.arange(nk)
+
+    def table(h):                                          # 곡선 @ table = 영점마다 노트 전체의 합
+        z = np.flatnonzero(h)
+        T = np.zeros((len(g), nk))
+        T[z[:, None] + row, row] = h[z][:, None]
+        return T
+    T0, T1, T2 = [table(h) for h in H]
+    m = float(H[0].sum() + H[1].sum())
+    q = np.array(TEXT_Q if m else TEXT_Q[:1])[:, None]
+    r = np.array(TEXT_R if m else (0.0,))
+    res, mean = [], None
+    for sg in ZERO_SIGMA:
+        fa, sl = np.clip(_phi((-win - g) / sg), 0.0, 1.0), np.clip(1.0 - _phi((win - g) / sg), 0.0, 1.0)
+        out = np.minimum(fa + sl, 1.0)
+        mu = out @ (T0 + T1 + T2)
+        if sg == 1.5:
+            mean = mu
+        ll = np.log(1.0 - q * out) @ T2                    # [q, 영점]
+        if n is not None:
+            u = out * (1.0 - q) / (1.0 - q * out)          # 글자를 못 본 노트가 그래도 100%가 아니었을 확률
+            var = (u * (1.0 - u)) @ T2 + 0.25 + OVER_A + (OVER_B * mu) ** 2
+            ll = ll - 0.5 * (n - m - u @ T2) ** 2 / var - 0.5 * np.log(var)
+        if m:
+            ll = np.stack([ll + np.log(q * fa + x) @ T0 + np.log(q * sl + x) @ T1 + H[2].sum() * np.log(1.0 - 2.0 * x) for x in r]).reshape(-1, nk)
+        res.append(np.logaddexp.reduce(ll, axis=0) - np.log(len(ll)))
+    return np.array(res), mean
+
+
+def judge_ll(e, lab, n, wins, lo=-30.0, hi=40.0):
+    """100% 범위가 wins(노멀·하드·맥스) 각각일 때 글자와 개수가 얼마나 그럴듯한지 (영점·흔들림을 모르는 채로 평균낸 로그 우도)"""
+    e = np.asarray(e, float)
+    lab = np.asarray(lab, float) if lab is not None and len(lab) == len(e) else np.zeros(len(e))
+    ok = np.abs(e) < 300
+    kc = np.arange(lo, hi + ZERO_STEP / 2, ZERO_STEP)
+    return np.array([float(np.logaddexp.reduce(_song_ll(e[ok], lab[ok], n, w, kc)[0], axis=None)) for w in wins])
 
 
 _CURVES = {}                # 곡 하나의 영점별 곡선. 노트 오차·범위가 똑같은 곡은 다시 계산하지 않음 (곡이 끝나면 새 곡 하나만 계산)
@@ -468,112 +498,89 @@ def _song_curve(make, e, *key):
     v = _CURVES.get(key)
     if v is None:
         v = make()
-        while len(_CURVES) >= 150:               # 모아 두는 곡(120)보다 조금 넉넉히
+        while len(_CURVES) >= 300:               # 모아 두는 곡(120)의 두 배 (래더는 점수·글자 두 가지)
             _CURVES.pop(next(iter(_CURVES)), None)
         _CURVES[key] = v
     return v
 
 
-def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=40.0, step=0.05, brk=1e9):
-    """결과 화면 기반 영점 보정 추천.
-    songs: [(e0 배열, 게임의 MAX 100% 아닌 개수(BREAK 제외))] — e0 = 화면 기준 오차 + 판정 타이밍 (보정 전).
-    게임 오차 = e0 + 보정값 이라고 보고, 노트마다 분석기 측정 흔들림(sigma)을 반영해
-    '보정값 K일 때 범위 밖 개수'의 기댓값·분산을 구한 뒤, 모든 곡의 개수가 동시에 나올 확률이 가장 높은 K를 찾는다.
-    (brk: 이보다 큰 오차는 BREAK로 볼 때 쓰는 값. 판정 등급이 1/60초씩 넓어져 MAX 1%가 분석기 짝짓기 범위(-190~+150)보다 넓으므로 기본은 끔)  
-    반환: dict(best, lo, hi(95%), per=[(게임 개수, K=best일 때 예상 개수)]) 또는 None"""
-    from math import sqrt
-    # songs 항목: (e0, 게임 개수[, 노트별 게임 글자 -1 FAST / +1 SLOW / 0 못 봄[, 그 곡의 100% 범위]])
-    # 영점(기기 지연)은 판정 종류와 상관없으므로, 하드·맥스 곡도 그 곡의 100% 범위로 계산해 같이 쓸 수 있다.
-    # 5번째 값 = 래더처럼 점수만 아는 곡: {"score": 게임 점수, "N": 노트 수, "lam": BREAK·1% 비율} (게임 개수는 None)
-    raw = []
-    wins = []
-    extras = []
+def fit_zero(songs, win: float = 125.0 / 3.0, lo=-30.0, hi=40.0, prior=None):
+    """영점 보정 추천 (추천만 함, 영점을 스스로 바꾸지 않음).
+    songs: [(e0 배열, 게임의 MAX 100% 아닌 개수(BREAK 제외)[, 노트별 게임 글자 -1 FAST / +1 SLOW / 0 못 봄[, 그 곡의 100% 범위[, 래더]]])]
+    e0 = 화면 기준 오차 + 판정 타이밍 (보정 전). 게임 오차 = e0 + 영점. 영점은 판정 종류와 상관없어 하드·맥스 곡도 그 곡의 범위로 같이 쓴다.
+    래더 = 점수만 아는 곡: {"score": 게임 점수, "N": 노트 수, "lam": BREAK·1% 비율} (게임 개수는 None)
+    측정 흔들림(ZERO_SIGMA)과 곡마다 다른 정도(ZERO_DRIFT)는 모든 곡에 같은 값이라 보고 영점과 같이 구한다:
+    곡들이 서로 잘 맞으면 범위가 빨리 좁아지고, 어긋나면 넓게 남는다.
+    prior: 다른 곡들로 구한 두 값의 확률(결과의 "w"). 곡 하나를 그 곡들과 견줄 때 씀.
+    반환: dict(best 가장 그럴듯한 영점, lo·hi 95% 범위, per=[(게임 개수, best일 때 예상 개수)], w …) 또는 None"""
+    kc = np.arange(lo, hi + ZERO_STEP / 2, ZERO_STEP)
+    ns, curves, one, lad = [], [], [], []
     for s_ in songs:
-        e, n = s_[0], s_[1]
-        lab = s_[2] if len(s_) > 2 else None
+        e, n = np.asarray(s_[0], float), s_[1]
         if len(e) < 50:
             continue
-        e = np.asarray(e, float)
+        lab = s_[2] if len(s_) > 2 else None
         lab = np.asarray(lab, float) if lab is not None and len(lab) == len(e) else np.zeros(len(e))
-        raw.append((e, -1 if n is None else int(n), lab))
-        wins.append(float(s_[3]) if len(s_) > 3 and s_[3] else float(win))
-        extras.append(s_[4] if len(s_) > 4 else None)
-    songs = [(e, n) for e, n, _ in raw]
-    if not songs:
-        return None
-    ks = np.arange(lo, hi + step / 2, step)
-
-    def phi(x):
-        return 0.5 * (1.0 + _erf_np(np.asarray(x, float) / sqrt(2.0)))
-
-    LL = np.zeros(len(ks))
-    LQ = np.zeros((len(LADDER_Q), len(ks)))      # 래더 곡들의 우도 (BREAK 비율 q마다)
-    curves = []
-    for (e, n), win, ex in zip(songs, wins, extras):
-        e = e[np.abs(e) < 300]
-        if ex is not None and ex.get("score") is not None:
-            ll_s, mu_s = _song_curve(lambda: _score_ll(e, ex, win, ks, sigma, phi), e, win, sigma, lo, hi, step,
-                                     ex["score"], ex.get("N"), ex.get("lam"))
-            LQ += ll_s
-            curves.append(mu_s)
-            continue
-        # v0.6.2: 영점 후보(ks)마다 노트 전체를 다시 보던 반복(곡 끝 랙 2초+)을 없앰.
-        # 노트를 ks와 같은 간격(0.05ms) 히스토그램으로 묶으면 '영점 K일 때 범위 밖 개수 기댓값'은
-        # 히스토그램과 범위 밖 확률 곡선의 상관(correlation)이라 FFT 한 번으로 모든 K를 계산한다.
-        mu, pv = _song_curve(lambda: _out_curves(e, ks, step, win, sigma, brk, phi), e, win, sigma, lo, hi, step, brk)
-        var = pv + 0.25 + OVER_A + (OVER_B * mu) ** 2
-        LL += -0.5 * (n - mu) ** 2 / var - 0.5 * np.log(var)
+        w_ = float(s_[3]) if len(s_) > 3 and s_[3] else float(win)
+        ex = s_[4] if len(s_) > 4 else None
+        ok = np.abs(e) < 300
+        e, lab = e[ok], lab[ok]
+        ladder = ex is not None and ex.get("score") is not None
+        ns.append(-1 if n is None else int(n))
+        n = None if ladder else ns[-1]
+        ll, mu = _song_curve(lambda: _song_ll(e, lab, n, w_, kc), e, w_, lo, hi, n, lab.tobytes())
+        if ladder:
+            sc, mu = _song_curve(lambda: _score_ll(e, ex, w_, kc, 1.5, _phi), e, w_, lo, hi, ex["score"], ex.get("N"), ex.get("lam"))
+            lad.append(sc[:, None, :] + ll[None])          # [BREAK 비율, 흔들림, 영점]
+        else:
+            one.append(ll)
         curves.append(mu)
-    LL += np.logaddexp.reduce(LQ, axis=0)
-    i = int(np.argmax(LL))
-    ok = ks[LL >= LL[i] - 1.92]
-    res = {"best": float(ks[i]), "lo": float(ok.min()), "hi": float(ok.max())}
+    if not ns:
+        return None
+    LL = np.zeros((len(ZERO_DRIFT), len(ZERO_SIGMA), len(kc)))
+    for i, tau in enumerate(ZERO_DRIFT):
+        D = np.exp(-0.5 * ((kc[:, None] - kc[None, :]) / tau) ** 2)
+        D /= D.sum(0)
+
+        def blur(x):                                       # 곡마다 영점이 tau만큼 다를 수 있으니 그만큼 번지게
+            mx = x.max(-1, keepdims=True)
+            return (mx + np.log(np.exp(x - mx) @ D + 1e-300)).sum(0)
+        if one:
+            LL[i] += blur(np.array(one))
+        if lad:
+            LL[i] += np.logaddexp.reduce(blur(np.array(lad)), axis=0)
+    if prior is not None:
+        LL += np.log(np.asarray(prior, float) + 1e-12)[..., None]
+    L = np.logaddexp.reduce(LL.reshape(-1, len(kc)), axis=0)
+    i = int(np.argmax(L))
+    best = float(kc[i])
+    if 0 < i < len(kc) - 1:                                # 간격 사이의 진짜 꼭대기
+        a, b, c = L[i - 1:i + 2]
+        if a + c - 2 * b < 0:
+            best += ZERO_STEP * 0.5 * float((a - c) / (a - 2 * b + c))
+    P = np.exp(LL - LL.max())
+    P /= P.sum()
+    cum = np.cumsum(P.sum((0, 1)))
+    res = {"best": best, "lo": min(best, float(np.interp(0.025, cum, kc))), "hi": max(best, float(np.interp(0.975, cum, kc))), "w": P.sum(2)}
     # ---- 거울 해 검사: '100% 아닌 개수'만 보면 FAST 쪽으로 밀린 값과 SLOW 쪽으로 밀린 값이 똑같이 맞을 수 있다
     #      (예: 실제는 FAST 1·SLOW 4인데 FAST 4·SLOW 1로 개수만 맞는 값). 곡이 적을 때 생김.
-    #      거의 같은 높이의 봉우리가 둘 이상이면, 게임 FAST/SLOW 글자(방향)로 고르고, 글자가 모자라면 '아직 모름'.
+    #      게임 FAST/SLOW 글자를 읽은 곡은 방향까지 우도에 들어 있어 대개 하나로 정해진다. 그래도 거의 같은 높이의 봉우리가 둘 이상이면 '아직 모름'.
     AMB = 3.0                                    # 우도 차이 3 = 약 20배 안쪽이면 '비슷하게 맞음'
-    good = LL >= LL[i] - AMB
+    good = L >= L[i] - AMB
     peaks = []                                   # 이어진 구간마다 가장 높은 점
     j = 0
-    while j < len(ks):
+    while j < len(kc):
         if good[j]:
             k0 = j
-            while j + 1 < len(ks) and good[j + 1]:
+            while j + 1 < len(kc) and good[j + 1]:
                 j += 1
-            seg = np.arange(k0, j + 1)
-            peaks.append(int(seg[np.argmax(LL[seg])]))
+            peaks.append(k0 + int(np.argmax(L[k0:j + 1])))
         j += 1
     if len(peaks) > 1:
-        E = np.concatenate([e for e, _, _ in raw])
-        L = np.concatenate([lab for _, _, lab in raw])
-        Wn = np.concatenate([np.full(len(e), w_) for (e, _, _), w_ in zip(raw, wins)])
-        m_ = L != 0
-        sc = []
-        for pk in peaks:
-            d = E[m_] + ks[pk]
-            s3 = LAB_SIGMA
-            pf = phi((-Wn[m_] - d) / s3)                  # 게임 오차가 FAST 쪽 범위 밖일 확률
-            ps = 1.0 - phi((Wn[m_] - d) / s3)
-            p = np.where(L[m_] < 0, pf, ps)
-            sc.append(float(np.log(LAB_NOISE / 2 + (1 - LAB_NOISE) * p).sum()))   # 글자 짝짓기 실수 몫
-        order = np.argsort(sc)[::-1]
-        if m_.sum() >= LAB_MIN and sc[order[0]] - sc[order[1]] >= LAB_MARGIN:
-            pk = peaks[int(order[0])]
-            # 고른 봉우리 주변만으로 95% 범위
-            a_ = pk
-            while a_ > 0 and LL[a_ - 1] >= LL[pk] - 1.92:
-                a_ -= 1
-            b_ = pk
-            while b_ + 1 < len(ks) and LL[b_ + 1] >= LL[pk] - 1.92:
-                b_ += 1
-            i = pk
-            res = {"best": float(ks[pk]), "lo": float(ks[a_]), "hi": float(ks[b_]), "by_text": True,
-                   "alt": [float(ks[q]) for q in peaks if q != pk]}
-        else:
-            res["ambiguous"] = [float(ks[q]) for q in sorted(peaks, key=lambda q: -LL[q])]
-            res["lo"] = min(res["lo"], float(ks[min(peaks)]))
-            res["hi"] = max(res["hi"], float(ks[max(peaks)]))
-    res["edge"] = bool(res["lo"] <= ks[0] + step or res["hi"] >= ks[-1] - step)       # 맞는 범위가 찾는 끝에 닿음: 진짜 값은 더 밖일 수 있음
-    res["at_end"] = bool(res["best"] <= ks[0] + step or res["best"] >= ks[-1] - step) # 추천값 자체가 끝값: 숫자로 권하면 안 됨
-    res["per"] = [(n, float(c[i])) for (e, n), c in zip(songs, curves)]
+        res["ambiguous"] = [float(kc[q]) for q in sorted(peaks, key=lambda q: -L[q])]
+        res["lo"] = min(res["lo"], float(kc[min(peaks)]))
+        res["hi"] = max(res["hi"], float(kc[max(peaks)]))
+    res["edge"] = bool(max(L[0], L[-1]) >= L[i] - 1.92)       # 찾는 끝도 그럴듯함: 진짜 값은 더 밖일 수 있음
+    res["at_end"] = bool(i in (0, len(kc) - 1))               # 추천값 자체가 끝값: 숫자로 권하면 안 됨
+    res["per"] = [(n, float(np.interp(best, kc, c))) for n, c in zip(ns, curves)]
     return res

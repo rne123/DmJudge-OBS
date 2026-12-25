@@ -1861,7 +1861,7 @@ class App(GraphDraw):
 
     ZERO_HELP = ("영점 = 디제이맥스와 이 분석기 사이의 오차를 맞추는 값이에요. 게임에는 없는 값이고, "
                  "게임의 [판정 타이밍] 설정과는 달라요 (판정 타이밍은 게임 설정 화면 값을 그대로 넣어요).\n\n"
-                 "[영점 조절하기]를 누르고 평소처럼 치면, 곡이 끝나 결과 화면이 나올 때마다 추천이 갱신돼요. "
+                 "[영점 조절하기]를 누르고 치면, 곡이 끝나 결과 화면이 나올 때마다 추천이 갱신돼요. "
                  "맞는 범위가 ±2 ms 안으로 좁아지면 끝이에요. 영점은 [보정 적용]을 눌러야만 바뀌어요.\n\n"
                  "한 노트로 방향 보기 (디맥냥이를 게임에 맞춰요)\n"
                  "· 게임 100%(PERFECT)인데 디맥냥이 +43 ms(FAST) → 디맥냥이가 빠르게 재는 것 → 영점 올리기(+)\n"
@@ -1870,7 +1870,10 @@ class App(GraphDraw):
                  "주의: 비교 기준은 게임의 100% 범위(노멀 ±41.67 / 하드 ±20.83)예요. 인디케이터의 FAST/SLOW는 "
                  "내가 정한 FAST/SLOW 범위 기준이라, 그 범위가 더 좁으면 게임 100%여도 FAST로 뜨는 게 정상이에요. "
                  "얼마나 바꿀지는 한 노트로는 몰라요 (위 예라면 적어도 +1.3 ms). 정확한 값은 [영점 조절하기]로.\n\n"
-                 "흔들림이 작은 편(±12 ms 안쪽)이면 하드 판정으로 칠 때 더 빨리 모여요 (해당되면 알려 드려요).")
+                 "빨리 맞추려면: 게임 FAST/SLOW 표시를 켜고 하드 판정으로 평소대로 두세 판 치세요. 판정 종류와 판정 타이밍은 게임과 "
+                 "디맥냥이에 똑같이 넣어야 해요. 거의 다 100%만 나오면 일부러 살짝 어긋나게 쳐서 90%를 내면 빨라요 "
+                 "(그 뒤에는 [초기화]를 눌러야 판정 타이밍 추천에 안 섞여요).\n\n"
+                 "모니터·주사율·해상도·창 모드를 바꾸면 다시 맞춰 주세요. 배속이나 버튼, 키보드를 바꾼 것은 괜찮아요.")
 
     def on_zero_help(self):
         """[?]: 영점 설명을 작은 창으로 (탭 안에 펼치면 화면을 밀어내서)"""
@@ -1898,7 +1901,7 @@ class App(GraphDraw):
             self.set_status(msg="영점 조절을 그만뒀어요 (지금 영점 %+.1f ms 그대로)" % float(self.cfg.get("calib_ms", 0.0)))
         else:
             self.ses.start_zero_run()
-            self.set_status(msg="영점 조절을 시작해요. 평소처럼 치면 곡이 끝날 때마다 추천이 떠요")
+            self.set_status(msg="영점 조절을 시작해요. 곡이 끝날 때마다 추천이 떠요. 하드 판정으로 평소대로 두세 판이면 돼요")
         self.ctrl.save_cfg()
         self.refresh()
 
@@ -1907,6 +1910,8 @@ class App(GraphDraw):
         st = self.ses.apply_zero_run()
         if "best" not in st or st.get("amb"):
             self.set_status(msg="아직 적용할 추천이 없어요. 한 판 더 쳐 주세요.")
+        elif st.get("at_end"):
+            self.set_status(msg="맞는 값을 못 찾아서 적용하지 않았어요. 판정 종류와 판정 타이밍이 게임과 같은지 봐 주세요.")
         elif st.get("done"):
             self.set_status(msg="영점 %+.1f ms로 맞췄어요. 영점 조절 끝!" % st["best"])
         else:
@@ -2527,7 +2532,7 @@ class GameCalibDialog:
         look.window(top)
         top.attributes("-topmost", True)
         msg = ("곡을 끝까지 치고 결과 화면이 뜨면 분석기가 MAX 100%~BREAK 숫자를 자동으로 읽어 여기에 모아요.\n"
-               "3곡 이상 모이면, 곡마다 '게임의 100% 아닌 개수'와 '분석기의 범위 밖 개수'가 가장 잘 맞는\n"
+               "3곡 이상 모이면, 곡마다 '게임의 100% 아닌 개수'와 노트마다 뜬 게임 FAST/SLOW 글자에 가장 잘 맞는\n"
                "영점 보정값과 그 범위를 계산해요 (100% 범위 ±41.67 ms, 경계 근처 노트가 많은 어려운 곡일수록 정확).\n"
                "더블클릭: 그 곡을 계산에서 빼기/넣기 · 모은 곡은 분석기를 껐다 켜도 남아요.")
         tk.Label(top, text=msg, bg=pal.BG, fg=pal.FG, font=(FONT, 10), justify="left").pack(padx=12, pady=(10, 6), anchor="w")
@@ -2608,9 +2613,6 @@ class GameCalibDialog:
             few = "  (3곡 이상 모으면 믿을 만해요)" if z["n"] < 3 else ""
             txt = "[%s] 추천 영점 보정 %+.1f ms  (맞는 범위 %+.1f ~ %+.1f, %d곡)%s\n지금 %+.1f ms%s" % (
                 src, z["best"], z["lo"], z["hi"], z["n"], few, cb, ok)
-            if z.get("by_text"):
-                txt += "\n(개수만으론 %s ms도 맞았지만, 게임 FAST/SLOW 글자 방향으로 골랐어요)" % (
-                    " / ".join("%+.1f" % v for v in z.get("alt", [])))
         self.res.configure(text=(extra + "\n" if extra else "") + txt)
         self.grp.configure(text=self._group_text())
 

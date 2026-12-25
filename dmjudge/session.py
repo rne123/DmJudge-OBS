@@ -10,7 +10,7 @@ from collections import defaultdict, deque
 import numpy as np
 
 from .result_ocr import summary as _rsum
-from .analysis import Matcher, summarize, histogram, fit_zero, judge_probs, judge_score, signed
+from .analysis import Matcher, summarize, histogram, fit_zero, judge_ll, judge_probs, judge_score, signed
 from .config import MODES, mode_channels, load_json, save_json, log_error, FILE_MSGS
 
 LANES_OF = {"4B": 4, "5B": 5, "6B": 6, "8B": 6}
@@ -623,7 +623,7 @@ class Session:
         return None
 
     def sync_hint(self, rec):
-        """판정 타이밍 입력 실수 감지: 이번 곡 한 곡만으로 구한 영점 범위가 지금까지 곡들의 범위와 안 겹치고 4ms 넘게
+        """판정 타이밍 입력 실수 감지: 이번 곡 한 곡만으로 구한 영점이 지금까지 곡들의 영점과 확실히 다르고 4ms 넘게
         떨어져 있으면, 게임 판정 타이밍을 바꾸고 분석기 칸은 그대로 뒀을 가능성 (그 차이가 영점에 섞임). 반환: 글 또는 None"""
         if rec is None or rec.get("judge") not in ("normal", "hard", "max") or rec.get("non100") is None:
             return None
@@ -632,11 +632,13 @@ class Session:
         if len(prev) < 3:
             return None
         zp = fit_zero([self._zero_item(r) for r in prev])
-        z1 = fit_zero([self._zero_item(rec)])
+        z1 = fit_zero([self._zero_item(rec)], prior=zp["w"]) if zp is not None else None      # 곡마다 다른 정도는 앞 곡들에서 안 값으로
         if zp is None or z1 is None or zp.get("ambiguous") or z1.get("ambiguous"):
             return None
-        if z1["lo"] > zp["hi"] or z1["hi"] < zp["lo"]:
-            d = z1["best"] - zp["best"]
+        d = z1["best"] - zp["best"]
+        # 두 값의 차이의 95% 범위가 0을 벗어났을 때만 (마주 보는 쪽 폭 둘을 제곱해 더함)
+        far = np.hypot(z1["best"] - z1["lo"], zp["hi"] - zp["best"]) if d > 0 else np.hypot(z1["hi"] - z1["best"], zp["best"] - zp["lo"])
+        if abs(d) > far:
             if abs(d) > 4.0:
                 return ("판정 타이밍 확인: 이번 곡만 보면 영점이 %+.1f ms로, 지금까지(%+.1f)와 %.0f ms 달라요. 게임의 판정 "
                         "타이밍을 바꾸셨다면 분석기 [판정·영점] 탭의 판정 타이밍(지금 %d)도 같은 값으로 바꿔 주세요"
@@ -1031,10 +1033,8 @@ class Session:
         return float(p.get("hard", round(125.0 / 3.0 / 2, 2)))
 
     def guess_judge(self, rec):
-        """결과 화면 숫자로 판정 종류 확인. 12칸이 다 나온 곡은 칸 모양으로(judge_probs), 다른 종류일 확률이 95%를 넘을 때만 바꾼다.
-        칸이 모자란 곡(미션·오픈매치)은 개수로: 노멀·하드·맥스 범위로 각각 셌을 때 '100% 아님' 개수가 게임과 가장 맞는 것.
-        설정한 종류가 게임과 충분히 맞으면 그대로(None), 다른 종류만 맞을 때 (종류, 100% 범위, (노멀, 하드, 맥스 예상 개수)).
-        노멀·하드·맥스는 범위가 2배씩 달라 예상 개수가 몇 배씩 차이 나므로 영점이 몇 ms 틀려도 헷갈리지 않는다."""
+        """결과 화면과 노트마다의 게임 글자로 판정 종류 확인. 다른 종류일 확률이 95%를 넘을 때만 (종류, 100% 범위, (노멀, 하드, 맥스 예상 개수)),
+        아니면 None(설정 그대로). 글자와 100% 아닌 개수(judge_ll)에, 12칸이 다 나온 곡은 칸 모양(judge_probs)도 곱한다. 영점은 모르는 채로 본다."""
         if rec.get("judge") not in ("normal", "hard", "max") or rec.get("non100") is None:
             return None
         e = np.asarray(rec.get("e0") or [], dtype=float) + float(rec.get("calib", 0.0))
@@ -1042,20 +1042,16 @@ class Session:
             return None
         tot = float(sum(rec["game"])) if rec.get("game") else float(len(e))
         sc = tot / len(e)                                  # 분석기가 못 잡은 노트만큼 늘려서 비교
-        game = float(rec["non100"])
         wins = (("normal", 125.0 / 3.0), ("hard", self.hard_win()), ("max", self.max_win()))
         pred = [float(((np.abs(e) > w) & (np.abs(e) < 190.0)).sum()) * sc for _, w in wins]
-        bad = [abs(np.log((pv + 3.0) / (game + 3.0))) for pv in pred]   # 몇 배 차이인지 (개수가 적을 때 흔들림 줄임)
         cur = [k for k, _ in wins].index(rec["judge"])
+        lp = judge_ll(rec["e0"], rec.get("lab"), rec["non100"], [w for _, w in wins])
         if rec.get("game") and len(rec["game"]) >= 12:
-            pr = judge_probs(rec["e0"], rec["game"], [w for _, w in wins])
-            best = int(np.argmax(pr))
-            if best == cur or pr[best] < 0.95:
-                return None
-            return wins[best][0], round(wins[best][1], 2), tuple(int(round(v)) for v in pred)
-        best = int(np.argmin(bad))
-        if best == cur or bad[cur] < np.log(2.0) or bad[best] > np.log(2.0):
-            return None                                    # 지금 설정이 2배 안으로 맞거나, 어느 것도 확실히 안 맞으면 그대로
+            lp = lp + np.log(np.array(judge_probs(rec["e0"], rec["game"], [w for _, w in wins])) + 1e-12)
+        pr = np.exp(lp - lp.max())
+        best = int(np.argmax(pr))
+        if best == cur or pr[best] / pr.sum() < 0.95:
+            return None
         return wins[best][0], round(wins[best][1], 2), tuple(int(round(v)) for v in pred)
 
     def judge_kind(self):
@@ -1378,7 +1374,7 @@ class Session:
         if self.zero_run_on() or z is None or z.get("n", 0) < 3 or len(self.results) <= self._zero_dismissed:
             self.suggest = None
             return
-        if z.get("ambiguous") or z.get("at_end"):     # (at_end: 추천이 찾는 끝값 = 못 구한 것) FAST 쪽 값과 SLOW 쪽 값이 비슷하게 맞음: 곡이 더 모일 때까지 추천 안 함
+        if z.get("ambiguous") or z.get("edge"):       # (edge: 맞는 값이 찾는 범위 밖일 수 있음 = 못 구한 것) FAST 쪽 값과 SLOW 쪽 값이 비슷하게 맞음: 곡이 더 모일 때까지 추천 안 함
             self.suggest = None
             return
         cb = float(self.cfg.get("calib_ms", 0.0))

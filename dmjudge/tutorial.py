@@ -871,7 +871,7 @@ class Tutorial:
     # ------------------------------------------------------------ 7 영점
     def p_zero(self, b):
         a = self.app
-        self.lbl_s.configure(text="게임이 100%라고 한 노트를 디맥냥이도 100%라고 하게, 둘 사이의 오차를 맞춰요. 평소처럼 몇 판 치면 돼요.")
+        self.lbl_s.configure(text="게임이 100%라고 한 노트를 디맥냥이도 100%라고 하게, 둘 사이의 오차를 맞춰요. 두세 판이면 끝나요.")
         c = self.card()
         h = tk.Frame(c, bg=self.CARD)
         h.pack(fill="x")
@@ -887,12 +887,15 @@ class Tutorial:
         self.z_cv = tk.Canvas(c, height=12, width=200, bg=self.CARD, highlightthickness=0)
         self.z_cv.pack(fill="x", pady=(10, 4))
         self.z_txt = self.text(c, "", 10)
-        c = self.card("빨리 맞추는 방법")
+        c = self.card("가장 빨리 맞추는 방법")
+        self.text(c, "• 하드 판정으로 평소대로 두세 판 치기 (300노트 넘는 곡). 2단계의 판정 종류도 하드로 바꿔 주세요")
+        self.text(c, "• 판정 종류와 판정 타이밍은 게임과 디맥냥이가 늘 똑같게. 다르면 그 차이만큼 틀린 값이 나와요")
+        self.text(c, "• 게임 설정에서 FAST/SLOW 표시를 켜 두기. 글자가 떴는지 안 떴는지로 맞춰요")
         self.text(c, "• 곡마다 결과 화면까지 보기. 결과 숫자를 읽어야 추천이 나와요")
-        self.text(c, "• 올퍼펙트보다 MAX 70~90%가 조금 섞이는 곡이 더 빨리 맞아요")
-        self.text(c, "• 게임의 판정·출력 타이밍은 맞추는 동안 바꾸지 않기")
-        self.more(c, "잘 치는 편인데 잘 안 좁혀져요", "거의 다 100%면 경계 근처 노트가 없어서 오래 걸려요. 하드 판정으로 치거나 조금 어려운 곡을 치면 "
-                                          "훨씬 빨라요. 하드로 칠 때는 2단계의 판정 종류도 하드로 바꿔 주세요.")
+        self.more(c, "잘 치는 편인데 잘 안 좁혀져요", "거의 다 100%만 나오면 맞출 거리가 없어요. 노트가 적은 곡에서 일부러 살짝 빠르거나 늦게 쳐서 MAX 90%를 "
+                                          "많이 내 보세요. 크게 어긋나게 칠 필요는 없어요. 이렇게 친 다음에는 디맥냥이 창 위쪽 [초기화]를 눌러 주세요.")
+        self.more(c, "언제 다시 맞춰야 해요?", "모니터, 주사율, 해상도, 전체 화면·창 모드, 수직동기화를 바꿨을 때예요. 배속, 버튼, 키보드, 판정 타이밍을 바꾼 것은 "
+                                        "다시 안 맞춰도 돼요.")
         self.more(c, "영점과 판정 타이밍은 뭐가 달라요?", "판정 타이밍은 게임에 넣는 내 취향 값이고, 영점은 디맥냥이에만 있는 '재는 자의 0점'이에요. "
                                               "PC와 모니터마다 달라서 한 번은 맞춰야 해요. 저절로 바뀌는 일은 없고 [이 값으로]를 눌러야만 바뀌어요.")
 
@@ -924,22 +927,26 @@ class Tutorial:
         if not on:
             a._cfg(self.z_sub, text=self.ses.zero_status())
             a._cfg(self.z_btn, text="다시 맞추기" if fin else "시작하기")
-            t = "다 맞췄어요. 모니터나 해상도를 바꾸면 그때 다시 맞춰 주세요." if fin else "[시작하기]를 누르고 게임에서 평소처럼 치면 돼요."
+            t = "다 맞췄어요. 모니터나 해상도를 바꾸면 그때 다시 맞춰 주세요." if fin else "[시작하기]를 누르고 게임에서 두세 판 쳐 주세요."
         else:
             a._cfg(self.z_sub, text="%d판 모았어요" % z.get("n", 0))
             if "best" not in z:
                 t = "곡을 끝까지 치고 결과 화면이 나오면 추천이 떠요." if not z.get("n") else "아직 계산할 노트가 모자라요. 한 판 더 쳐 주세요."
+            elif z.get("at_end"):
+                t = "맞는 값을 못 찾았어요. 게임의 판정 종류와 판정 타이밍을 디맥냥이에도 똑같이 넣었는지 봐 주세요."
             elif z.get("amb"):
                 t = "빠른 쪽과 느린 쪽 값이 비슷하게 맞아서 아직 못 정했어요. 한두 판 더 쳐 주세요."
             elif ok:
                 t = "지금 영점이 잘 맞아요. [끝내기]를 누르면 돼요."
             elif z.get("done"):
                 t = "충분히 정확해졌어요. [%+.1f로 맞추기]를 누르면 끝이에요." % z["best"]
+            elif z.get("n") == 1:
+                t = "추천은 %+.1f이에요. 지금 넣어도 되지만, 한 판으로는 맞는지 확인할 수 없어요. 한두 판 더 쳐 주세요." % z["best"]
             else:
                 t = "추천은 %+.1f인데 아직 ±%.1f만큼 흐릿해요. ±2.0 안으로 들어올 때까지 몇 판 더 쳐 주세요. 지금 먼저 적용해도 괜찮아요." % (z["best"], half)
                 if z.get("hard_tip"):
                     t += " 고르게 치는 편이라 하드 판정으로 치면 더 빨라요."
-            can = "best" in z and not z.get("amb")
+            can = "best" in z and not z.get("amb") and not z.get("at_end")
             put = can and not ok and abs(cur - z["best"]) < 0.05       # 추천을 이미 넣음: 더 칠 일만 남음
             if put:
                 t = "지금까지의 추천 %+.1f을 넣어 뒀어요. 아직 ±%.1f만큼 흐릿하니, ±2.0 안으로 들어올 때까지 몇 판 더 쳐 주세요. 이 화면을 닫고 쳐도 위쪽 막대가 알려 드려요." % (cur, half)
@@ -968,6 +975,7 @@ class Tutorial:
         self.m_txt = self.text(c, "", 10)
         self.m_btn = a._btn(c, "", self.m_click, primary=True)
         c = self.card("잘 재려면")
+        self.text(c, "• 영점을 맞추느라 일부러 어긋나게 친 판이 있으면, 디맥냥이 창 위쪽 [초기화]를 먼저 누르기 (그 판이 추천에 섞여요)")
         self.text(c, "• 소리를 끄고 눈으로만 치기. 그래야 노트를 보고 누르는 내 버릇이 나와요")
         self.text(c, "• 평소 치는 난이도로 3곡쯤")
         self.text(c, "• 바꾼 다음에도 가끔 [판정선] 탭을 보고 ±3 넘게 차이 나면 다시 맞추기")
