@@ -26,6 +26,17 @@ def only_one():
         return True
 
 
+def free_one():
+    """다시 켤 때: 새로 켜지는 쪽이 '이미 켜져 있음'으로 보지 않게 놓아 줌"""
+    try:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle(only_one.handle)
+    except Exception:
+        pass
+
+
 def save_unread_pics(pics):
     """결과를 끝내 못 읽은 판의 화면(JPEG)들을 dumps\\unread_*.jpg로. 이 이름의 옛 파일은 최근 18장만 남김"""
     import glob
@@ -49,6 +60,11 @@ def main():
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, "디맥냥이가 이미 켜져 있어요. 작업 표시줄에서 찾아 주세요.\n"
                                          "(두 개를 켜면 곡 기록이 서로 지워질 수 있어서 하나만 켜져요)", "디맥냥이", 0x40)
+        return
+    from dmjudge import update
+    if update.startup():                 # 업데이트가 중간에 멈췄거나 새 버전이 안 켜져서 이전 버전으로 되돌림 → 새로 켬
+        free_one()
+        update.relaunch()
         return
     try:
         import ctypes
@@ -666,7 +682,9 @@ def main():
     root.after(100, poll)
     for src, dst in ((key_q, key_in), (cap_q, cap_in)):
         threading.Thread(target=listen, args=(src, dst), daemon=True).start()
+    root.after(5000, update.works)
     root.mainloop()
+    update.works()
     # 끝낼 때 자식 프로세스(캡처·키 입력)가 남아 있으면 exe 임시 폴더를 못 지워
     # "Failed to remove temporary directory" 경고가 뜬다 → 전부 확실히 정리
     try:
@@ -679,6 +697,9 @@ def main():
             p.join(timeout=1)
         except Exception:
             pass
+    if app.upd.finish():                 # 새 버전으로 바꾸거나 이전 버전으로 되돌린 뒤 다시 켬
+        free_one()
+        update.relaunch()
 
 
 def _run_logged():
