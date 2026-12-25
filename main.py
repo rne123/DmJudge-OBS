@@ -235,6 +235,8 @@ def main():
     obs = ObsIndicator(cfg, ses, track_latency=overlay is None)   # OBS 브라우저 소스
     app.indicator = overlay
     app.obs = obs
+    if not cfg.get("geometry") and "tut" not in cfg:      # 처음 켠 사람: 튜토리얼부터
+        root.after(500, lambda: app.tut or app.on_tutorial())
 
     cap_new, closing = [False], [False]
 
