@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import itertools
+from bisect import bisect_left, insort
+from collections import deque
 
 import cv2
 import numpy as np
@@ -24,21 +26,41 @@ LANES = ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
 
 
 def _edges(m):
-    """bool 배열에서 True 구간들의 (시작, 끝+1) — np.diff/concatenate/where 두 번보다 가볍다"""
-    c = np.flatnonzero(m[1:] != m[:-1]) + 1
-    if m[0] or m[-1]:
-        c = np.concatenate((c[:0] if not m[0] else [0], c, c[:0] if not m[-1] else [len(m)])).astype(np.intp)
+    """bool 배열에서 True 구간들의 (시작들, 끝+1들)"""
+    c = ((m[1:] != m[:-1]).nonzero()[0] + 1).tolist()
+    if m[0]:
+        c.insert(0, 0)
+    if m[-1]:
+        c.append(len(m))
     return c[::2], c[1::2]
 
 
 def _line(x, y):
     """최소제곱 직선 (기울기, 절편) — 두 변수뿐이라 식으로 바로 (np.linalg.lstsq와 같은 값)"""
-    n = len(x)
-    mx, my = float(x.sum()) / n, float(y.sum()) / n
+    n, add = len(x), np.add.reduce
+    mx, my = float(add(x)) / n, float(add(y)) / n
     dx = x - mx
     q = float(dx @ dx)
     k = float(dx @ (y - my)) / q if q > 0 else 0.0
     return k, my - k * mx
+
+
+def _every(img, x0, step, n, out=None):
+    """img의 x0열부터 step칸마다 n열 (BGR 8비트). img[:, x0::step]와 똑같고 3배쯤 빠름:
+    가장 가까운 점으로 정확히 step배 줄이기 = step칸마다 한 점. 맨 끝 열은 뒤에 step칸이 다 없을 수 있어 따로"""
+    if out is None:
+        out = np.empty((len(img), n, 3), np.uint8)
+    e = x0 + (n - 1) * step
+    cv2.resize(img[:, x0:e], (n - 1, len(img)), dst=out[:, :-1], interpolation=cv2.INTER_NEAREST)
+    out[:, -1] = img[:, e]
+    return out
+
+
+def med(a):
+    """np.median과 똑같은 값 (짧은 목록에서는 20배쯤 빠름). 비지 않은 파이썬 숫자·실수 목록만 (uint8은 더하다 넘침)"""
+    a = sorted(a)
+    n = len(a) // 2
+    return float(a[n] if len(a) % 2 else (a[n - 1] + a[n]) / 2.0)
 
 
 class Note:
@@ -74,6 +96,7 @@ class NoteTracker:
         self.lw = (x1 - x0) / lanes
         self._thin, self._thin_seen = False, [0, 0]      # 얇은 노트 스킨인지, 위쪽에서 내려온 [보통 두께, 얇은] 노트 수
         self._tap_now, self._tap_old = [], []
+        self._buf = self._hsv = self._pl = None        # 프레임마다 다시 쓰는 그림 자리
         self.hu = (x1 - x0) / 6.0           # 노트 두께를 재는 단위: 두께는 버튼 수(레인 폭)와 상관없이 같음
         step = max(2, int(round(self.lw / 18)))           # 레인당 약 18개 샘플
         self.xs = np.arange(int(x0) + 1, int(x1) - 1, step)
@@ -84,47 +107,46 @@ class NoteTracker:
         self.inner = (frac > 0.15) & (frac < 0.85)          # 레인 안쪽 샘플
         # 반폭 노트(트리거/사이드)는 레인 수와 무관하게 화면 절반 기준 (5B 대응)
         self.half_of = (self.xs >= (x0 + x1) / 2.0).astype(int)
-        self.half_n = np.array([(self.half_of == h).sum() for h in (0, 1)])
-        # 처리 속도용 미리 계산: 레인별 안쪽 샘플 열(연속) / 반쪽 화면별 레인 열
-        self._inner_cols = np.where(self.inner)[0]
-        il = self.lane_of[self._inner_cols]
-        self._lane_ids = [l for l in range(lanes) if (il == l).any()]
-        self._lane_starts = np.array([np.where(il == l)[0][0] for l in self._lane_ids])
-        self._lane_k = np.array([(il == l).sum() for l in self._lane_ids])
-        self._lane_cols = {l: np.where(self.lane_of == l)[0] for l in range(lanes)}
-        self._full_starts = np.array([c_[0] for c_ in self._lane_cols.values() if len(c_)])     # 레인별 전체 샘플 시작
-        self._full_n = np.array([len(c_) for c_ in self._lane_cols.values() if len(c_)])
-        self._half_cols = []
-        for h in (0, 1):
-            m = self.half_of == h
-            cols = np.where(m)[0]
-            lane_cols = [np.where(m & (self.lane_of == l))[0] for l in range(lanes)]
-            self._half_cols.append((cols, [lc for lc in lane_cols if len(lc)]))
+        # 처리 속도용 미리 계산. 찾기(detect)는 배열을 (샘플, 화면 줄) 순서로 뒤집어 다룬다: 줄마다 세는 일이
+        # 이어진 메모리의 덧셈이 되어 훨씬 빠름. 레인·반쪽은 이웃한 샘플들이라 모두 (시작, 끝) 구간
+        def span(m):
+            q = np.where(m)[0]
+            return int(q[0]), int(q[-1]) + 1
+        self._lane_ids = [l for l in range(lanes) if (self.inner & (self.lane_of == l)).any()]
+        self._inner_span = [span(self.inner & (self.lane_of == l)) for l in self._lane_ids]
+        self._lane_need = [max(1, int(np.ceil((b_ - a_) * self.c["lane_frac"]))) for a_, b_ in self._inner_span]
+        self._lane_span = {l: span(self.lane_of == l) for l in range(lanes) if (self.lane_of == l).any()}
+        self._full_span = list(self._lane_span.values())
+        self._full_n = [b_ - a_ for a_, b_ in self._full_span]
+        self._half_span = [span(self.half_of == h) for h in (0, 1)]
+        # 반쪽 샘플 수 n 가운데 비율이 0.55 / wide_frac 이상이 되는 가장 작은 개수
+        self._half_need = [[next((k for k in range(n + 1) if k / n >= f), n + 1) for f in (0.55, self.c["wide_frac"])]
+                           for n in (b_ - a_ for a_, b_ in self._half_span)]
+        self._half_lane_span = [[span(m) for m in ((self.half_of == h) & (self.lane_of == l) for l in range(lanes)) if m.any()]
+                                for h in (0, 1)]
         # 6레인(6B·8B): 반쪽 안 레인별 (전체 샘플, 안쪽 샘플, 노트로 볼 최소 개수)
         # → 반폭 노트 위에 일반 노트가 겹쳐 반폭 노트 색이 한 레인에만 보일 때도 반폭 노트로 보기 위해
-        # (위치는 모두 그 반쪽 샘플 열 cols 안에서의 번호)
+        # (위치는 모두 그 반쪽 샘플 안에서의 번호)
         self._half_lanes = []
         for h in (0, 1):
             hl = None
-            cols = self._half_cols[h][0]
+            c0, c1 = self._half_span[h]
             ls = []
             if lanes >= 6:
                 for l in range(lanes):
-                    pos = np.where(self.lane_of[cols] == l)[0]
-                    if len(pos) == len(self._lane_cols[l]) and len(pos) >= 4:
-                        ipos = pos[self.inner[cols][pos]]
-                        ls.append((pos, ipos))
+                    pos = np.where(self.lane_of[c0:c1] == l)[0]
+                    if len(pos) == (self.lane_of == l).sum() and len(pos) >= 4:
+                        ls.append((pos, pos[self.inner[c0:c1][pos]]))
             if ls:
-                st = np.array([p_[0] for p_, _ in ls])
-                ln = np.array([len(p_) for p_, _ in ls])
-                ip = np.concatenate([i_ for _, i_ in ls])
-                ist = np.cumsum([0] + [len(i_) for _, i_ in ls])[:-1]
-                need = np.array([max(1, int(np.ceil(len(i_) * self.c["lane_frac"]))) for _, i_ in ls])
-                hl = dict(st=st, en=st + ln - 1, ln=ln, ip=ip, ist=ist, need=need, n=len(cols))
+                st = [int(p_[0]) for p_, _ in ls]
+                hl = dict(st=st, en=[int(p_[-1]) for p_, _ in ls], n=c1 - c0, full=[int(np.ceil(0.75 * len(p_))) for p_, _ in ls],
+                          span=list(zip(st, st[1:] + [c1 - c0])), ispan=[(int(i_[0]), int(i_[-1]) + 1) for _, i_ in ls],
+                          need=[max(1, int(np.ceil(len(i_) * self.c["lane_frac"]))) for _, i_ in ls])
             self._half_lanes.append(hl)
         # 6레인에서 반쪽 경계와 레인 경계가 같으면 색별 레인 샘플 수를 한 번만 세어 같이 쓴다
         self._lane3 = lanes == 6 and len(self._full_n) == 6 and all(
-            hl is not None and len(hl["st"]) == 3 and hl["n"] == int(hl["ln"].sum()) for hl in self._half_lanes)
+            hl is not None and len(hl["st"]) == 3 and hl["n"] == sum(b_ - a_ + 1 for a_, b_ in zip(hl["st"], hl["en"]))
+            for hl in self._half_lanes)
         # 인디케이터 등으로 가려지는 줄 (캡처 영역 기준 y 범위) → 추적 구간에서 '가려짐'으로 처리
         self.band = None
         if self.g.get("mask"):
@@ -141,7 +163,7 @@ class NoteTracker:
         self.last_obs_t = None
         self.notes: list[Note] = []
         self.head_h = self.lw * 0.33   # 탭 노트 두께 추정(초기값, 이후 실측)
-        self._tap_h = []
+        self._tap_h, self._tap_s = deque(), []       # 최근 400개 두께 (본 순서 / 크기 순서)
         self._wide_h = {"T": [], "S": []}      # 트리거·사이드 노트 두께 (종류마다 다름)
         self.prev_t = None
         self._boot_prev = None
@@ -167,89 +189,95 @@ class NoteTracker:
     # ------------------------------------------------------------ 검출
     def _strip(self, frame, top, occ):
         """화면에서 추적에 쓰는 줄·열만 (줄, 샘플, 3)"""
-        strip = frame[top:occ, :, :3]
-        if strip.strides[2] == 1 and strip.dtype == np.uint8 and frame.shape[2] == 3:
-            return strip.view("V3")[:, self._xsl, 0].copy().view(np.uint8).reshape(occ - top, len(self.xs), 3)
-        return np.ascontiguousarray(strip[:, self._xsl])
+        strip = frame[top:occ]
+        n = len(self.xs)
+        if self._buf is None or self._buf.shape[0] != len(strip):
+            r = len(strip)
+            self._buf, self._hsv = np.empty((r, n, 3), np.uint8), np.empty((r, n, 3), np.uint8)
+            self._pl = [np.empty((r, n), np.uint8) for _ in range(3)], [np.empty((n, r), np.uint8) for _ in range(3)]
+        return _every(strip, self._xsl.start, self._xsl.step, n, self._buf)
+
+    @staticmethod
+    def _count(m, spans):
+        """(샘플, 줄) 참거짓 배열에서 샘플 구간마다 참인 개수: (구간, 줄)"""
+        m = m.view(np.uint8)
+        out = np.empty((len(spans), m.shape[1]), np.int32)
+        for i, (a, b) in enumerate(spans):
+            cv2.reduce(m[a:b], 0, cv2.REDUCE_SUM, dst=out[i:i + 1], dtype=cv2.CV_32S)
+        return out
 
     def detect(self, frame):
         """frame: BGR 이미지(캡처 영역 전체). 반환: [(ch, top, bot, clipped_top, clipped_bot)]"""
         top, occ = int(self.g["top"]), int(self.g["occl_y"])
-        # rows, ns, 3 (픽셀 3바이트를 한 덩어리로 보고 일정 간격으로 읽음: take보다 빠름)
         strip = self._strip(frame, top, occ)
-        hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+        cv2.split(cv2.cvtColor(strip, cv2.COLOR_BGR2HSV, dst=self._hsv), self._pl[0])
+        H, S_, V = (cv2.transpose(x, y) for x, y in zip(*self._pl))        # 모두 (샘플, 줄)
         c = self.c
         vmin = int(min(255, max(0, c["v_min"])))
         smin = int(min(255, max(0, c["sat_min"])))
+        bright = V >= vmin
+        if self.band is not None:
+            bright[:, self.band[0]:self.band[1]] = False
+        vivid = (S_ >= smin) & bright
 
-        def rng(h0, h1, s0):
-            lo = np.array([min(255, max(0, int(h0))), s0, vmin], np.uint8)
-            hi = np.array([min(255, max(0, int(h1))), 255, 255], np.uint8)
+        def rng(h0, h1):
             if int(h1) < 0 or int(h0) > 255 or int(h0) > int(h1):
-                return np.zeros(hsv.shape[:2], bool)
-            m = cv2.inRange(hsv, lo, hi)                       # 0/255
-            np.bitwise_and(m, 1, out=m)                        # 0/1 로 만든 뒤 bool로 보기 (복사 없음)
-            return m.view(bool)
+                return np.zeros(H.shape, bool)
+            m = H <= min(255, int(h1))
+            if int(h0) > 0:
+                m &= H >= int(h0)
+            m &= vivid
+            return m
 
-        bright = hsv[..., 2] >= vmin
-        trig = rng(c["trig_h"][0], c["trig_h"][1], smin)
+        trig = rng(c["trig_h"][0], c["trig_h"][1])
+        side = rng(c["side_h"][0], c["side_h"][1])
         haze_box = []
 
         def get_haze():
             # 6레인: 트리거(주황) 롱노트 몸통 위에 키 빔(빛)이 겹쳐 노랑~연두로 보이는 부분 (일반 노트보다 어두움)
             # 필요할 때(반쪽에 트리거 몸통이 있을 때)만 한 번 계산
             if not haze_box:
-                lo = np.array([max(0, int(c["trig_h"][0])), 60, vmin], np.uint8)
-                hi = np.array([50, 255, 225], np.uint8)        # 노랑 롱노트 몸통(밝기 234~)·노트(255)는 빼고
-                hz_ = cv2.inRange(hsv, lo, hi)
-                np.bitwise_and(hz_, 1, out=hz_)
-                hz_ = hz_.view(bool)
-                if self.band is not None:
-                    hz_[self.band[0]:self.band[1]] = False
-                haze_box.append(hz_)
+                # 노랑 롱노트 몸통(밝기 234~)·노트(255)는 빼고
+                haze_box.append((H >= max(0, int(c["trig_h"][0]))) & (H <= 50) & (S_ >= 60) & (V <= 225) & bright)
             return haze_box[0]
-        side = rng(c["side_h"][0], c["side_h"][1], smin)
-        if self.band is not None:
-            bright[self.band[0]:self.band[1]] = False
-            trig[self.band[0]:self.band[1]] = False
-            side[self.band[0]:self.band[1]] = False
 
         out = []
         rows = occ - top
         # 반폭 노트(트리거/사이드): 반쪽 화면에서 그 색이 일정 비율 이상이고, 레인 2개 이상에 걸쳐 있어야 함
         # (하늘색·주황색 노트 스킨의 일반 노트 하나를 사이드/트리거로 착각하지 않도록)
         excl = None
-        lcs = {}                                    # 색 → 레인별 샘플 수 (줄, 6)
+        lcs = {}                                    # 색 → 레인별 샘플 수 (6, 줄)
         if self._lane3:
             for mask, k_ in ((trig, "t"), (side, "s")):
                 if mask.any():
-                    lcs[k_] = np.add.reduceat(mask.view(np.uint8), self._full_starts, axis=1, dtype=np.int16)
+                    lcs[k_] = self._count(mask, self._full_span)
+        own_box = {}
+        wide_ok = {}                                # (색, 반쪽) → 반폭 노트로 본 줄
+
+        def own(k_, h):
+            # 정교한 캡처: 겹친 어두운 노트를 뺀 트리거·사이드 색 (반쪽)
+            if (k_, h) not in own_box:
+                a_, b_ = self._half_span[h]
+                own_box[k_, h] = self._own_color((trig if k_ == "t" else side)[a_:b_], V[a_:b_])
+            return own_box[k_, h]
         for h, (tl, sl) in enumerate((("TL", "SL"), ("TR", "SR"))):
-            cols, lane_cols = self._half_cols[h]
-            n = self.half_n[h]
-            for mask, name in ((trig, tl), (side, sl)):
+            c0, c1 = self._half_span[h]
+            n = c1 - c0
+            for mask, name, k_ in ((trig, tl, "t"), (side, sl, "s")):
+                sub = mask[c0:c1]
                 if self._lane3:
-                    lc3 = lcs.get("t" if mask is trig else "s")
-                    if lc3 is None:
+                    if k_ not in lcs:
                         continue
-                    lc3 = lc3[:, 3 * h:3 * h + 3]
-                    cnt = lc3[:, 0] + lc3[:, 1] + lc3[:, 2]
-                    if not cnt.any():
-                        continue
-                    sub = mask[:, cols[0]:cols[-1] + 1]
-                    frac = cnt / n
-                    nl_on = (lc3[:, 0] > 0).astype(np.int16) + (lc3[:, 1] > 0) + (lc3[:, 2] > 0)
+                    lc3 = lcs[k_][3 * h:3 * h + 3]
                 else:
-                    lc3 = None
-                    sub = mask[:, cols]
-                    cnt = sub.sum(1)
-                    if not cnt.any():                   # 이 색이 반쪽에 하나도 없으면 건너뜀 (대부분의 프레임)
+                    if not sub.any():                   # 이 색이 반쪽에 하나도 없으면 건너뜀 (대부분의 프레임)
                         continue
-                    frac = cnt / n
-                    nl_on = np.zeros(rows, dtype=np.int16)
-                    for lc in lane_cols:
-                        nl_on += mask[:, lc].any(1)
-                ok = (frac >= 0.55) | ((frac >= c["wide_frac"]) & (nl_on >= 2))
+                    lc3 = self._count(mask, self._half_lane_span[h])
+                cnt = lc3.sum(0)
+                if not cnt.any():
+                    continue
+                n55, nw = self._half_need[h]
+                ok = (cnt >= n55) | ((cnt >= nw) & ((lc3 > 0).sum(0) >= 2))
                 hl = self._half_lanes[h]
                 hz = None
                 if hl:
@@ -259,43 +287,39 @@ class NoteTracker:
                     # 반폭 노트 조각: 레인 대부분이 그 색이고, 레인 끝이 반쪽 화면 끝이거나
                     # 옆 레인의 같은 색과 이어짐 (일반 노트는 레인보다 좁아 양옆과 안 이어짐)
                     # (끝 샘플 하나는 옆 노트 그림자·선 때문에 비어 있을 수 있어 두 개까지 봄)
-                    lsum = lc3 if lc3 is not None else np.add.reduceat(sub.view(np.uint8), hl["st"], axis=1, dtype=np.int16)
-                    fr_ = (lsum >= 0.75 * hl["ln"]) & ~ok[:, None]     # 이미 반폭 노트인 줄은 볼 필요 없음
-                    full = None
-                    if fr_.any():
+                    lsum = lc3 if self._lane3 else self._count(sub, hl["span"])
+                    full = [None] * len(hl["st"])
+                    for j, (p0, p1) in enumerate(zip(hl["st"], hl["en"])):
+                        fr_ = (lsum[j] >= hl["full"][j]) & ~ok            # 이미 반폭 노트인 줄은 볼 필요 없음
+                        if not fr_.any():
+                            continue
                         n_ = hl["n"]
-                        fl = np.zeros_like(fr_)
-                        for j, (p0, p1) in enumerate(zip(hl["st"], hl["en"])):
-                            if not fr_[:, j].any():
-                                continue
-                            e0 = sub[:, p0] | sub[:, p0 + 1]
-                            if p0 > 0:
-                                e0 = e0 & (sub[:, p0 - 1] | sub[:, max(0, p0 - 2)])
-                            e1 = sub[:, p1] | sub[:, p1 - 1]
-                            if p1 < n_ - 1:
-                                e1 = e1 & (sub[:, p1 + 1] | sub[:, min(n_ - 1, p1 + 2)])
-                            fl[:, j] = fr_[:, j] & (e0 | e1)
-                        full = fl
+                        e0 = sub[p0] | sub[p0 + 1]
+                        if p0 > 0:
+                            e0 = e0 & (sub[p0 - 1] | sub[max(0, p0 - 2)])
+                        e1 = sub[p1] | sub[p1 - 1]
+                        if p1 < n_ - 1:
+                            e1 = e1 & (sub[p1 + 1] | sub[min(n_ - 1, p1 + 2)])
+                        fr_ &= e0 | e1
+                        if fr_.any():
+                            full[j] = fr_
                     cov_box = []
 
                     def get_cov():
                         # 반쪽의 모든 레인이 '반폭 노트 조각' 또는 '그 색이 아닌 노트'로 덮였는지
                         if not cov_box:
-                            bs = bright[:, cols].take(hl["ip"], axis=1) & ~sub.take(hl["ip"], axis=1)
-                            bsum = np.add.reduceat(bs.view(np.uint8), hl["ist"], axis=1, dtype=np.int16)
-                            busy = bsum >= hl["need"]
-                            if full is not None:
-                                busy |= full
-                            cov_box.append(busy.all(1))
+                            cov = np.ones(rows, bool)
+                            for f_, nd, bs in zip(full, hl["need"], self._count(bright[c0:c1] & ~sub, hl["ispan"])):
+                                cov &= bs >= nd if f_ is None else (bs >= nd) | f_
+                            cov_box.append(cov)
                         return cov_box[0]
-                    if full is not None and full.any():
-                        ok |= full.any(1) & get_cov()
-                    hz = None
-                    if mask is trig and ok.any():
+                    fl = [f_ for f_ in full if f_ is not None]
+                    if fl:
+                        ok |= np.logical_or.reduce(fl) & get_cov()
+                    if k_ == "t" and ok.any():
                         # 몸통에 키 빔이 겹친 줄: 주황+빔 색이 반쪽 대부분이고 위아래로 몸통과 이어져 있으면 몸통
-                        haze = get_haze()
-                        hsub = haze[:, cols] | sub
-                        wr = hsub.sum(1) >= 0.55 * n
+                        haze = get_haze()[c0:c1]
+                        wr = self._count(haze | sub, [(0, n)])[0] >= int(np.ceil(0.55 * n))
                         st_, en_ = _edges(wr)
                         gw = max(3, int(0.15 * self.lw))          # 콤보 글자 등으로 생긴 짧은 틈은 메움
                         for a_, b_ in zip(en_[:-1], st_[1:]):
@@ -310,111 +334,132 @@ class NoteTracker:
                                 ext[max(0, a_ - 1) + k[0]:b_] = True
                         ext &= ~ok
                         if ext.any():
-                            hz = (ext, haze[:, cols])
+                            hz = (ext, haze)
                             ok |= ext
                     # 반폭 롱노트 몸통 위를 일반 노트가 반쪽 전체를 덮고 지나가는 줄: 몸통이 끊긴 것으로 보지 않음
                     if ok.any():
                         st_, en_ = _edges(ok)
                         gmax = 0.6 * self.lw
+                        dark = max(3, int(self.lw * 0.08))      # 노트 테두리·그림자의 어두운 줄 (_runs가 메우는 짧은 틈과 같게)
                         for a_, b_ in zip(en_[:-1], st_[1:]):
-                            if b_ - a_ <= gmax and get_cov()[a_:b_].all():
-                                ok[a_:b_] = True
-                out += self._runs(ok.copy(), name, rows, top)
+                            # 가림 구간(인디케이터)에 걸친 틈은 보이는 쪽만 (몸통이 가림 구간까지 이어진 것으로)
+                            bd = self.band
+                            ps = [(a_, b_)] if bd is None or b_ <= bd[0] or a_ >= bd[1] else [(a_, bd[0]), (bd[1], b_)]
+                            for p_, q_ in ps:
+                                if 0 < q_ - p_ <= gmax:
+                                    z_ = get_cov()[p_:q_]
+                                    if 2 * np.count_nonzero(z_) > q_ - p_ and all(y_ - x_ <= dark for x_, y_ in zip(*_edges(~z_))):
+                                        ok[p_:q_] = True
                 if ok.any():
+                    wide_ok[k_, h] = ok
+                    out += self._runs(ok.copy(), name, rows, top)
                     if excl is None:
                         excl = np.zeros_like(bright)
-                    if c.get("precise"):
-                        excl[:, cols] |= self._own_color(sub & ok[:, None], hsv, cols)
-                    else:
-                        excl[:, cols] |= sub & ok[:, None]
-                    if hl and hz is not None:
-                        excl[:, cols] |= hz[1] & hz[0][:, None]
+                    excl[c0:c1] |= (own(k_, h) if c.get("precise") else sub) & ok
+                    if hz is not None:
+                        excl[c0:c1] |= hz[1] & hz[0]
         # 일반 레인: 색과 상관없이 밝은 노트 (반폭 노트로 판정된 줄의 그 색 픽셀만 제외)
         note = bright if excl is None else (bright & ~excl)
-        sums = np.add.reduceat(note[:, self._inner_cols].view(np.uint8), self._lane_starts, axis=1, dtype=np.int16)
-        if lcs and c.get("precise"):                # 겹친 어두운 노트는 트리거·사이드 색으로 세지 않음
-            lcs = {k_: np.add.reduceat(np.concatenate([self._own_color(m_[:, hc], hsv, hc) for hc, _ in self._half_cols], 1)
-                                       .view(np.uint8), self._full_starts, axis=1, dtype=np.int16)
-                   for k_, m_ in (("t", trig), ("s", side)) if k_ in lcs}
+        sums = self._count(note, self._inner_span)
         blc = []                                    # 밝은 샘플의 레인별 수 (R23에서 필요할 때 한 번만)
         for i, l in enumerate(self._lane_ids):
-            on = sums[:, i] >= max(1, int(np.ceil(self._lane_k[i] * c["lane_frac"])))
-            if lcs and on.any():
-                self._drop_wide_color(on, l, bright, lcs, blc)
+            on = sums[i] >= self._lane_need[i]
+            if not on.any():
+                continue
+            if lcs:
+                self._drop_wide_color(on, l, bright, lcs, blc, own if c.get("precise") else None, wide_ok)
             ring = None
-            if on.any() and c.get("ring_merge"):
+            if c.get("ring_merge") and on.any():
                 # 고리(테두리) 모양 동그란 노트: 가운데 줄은 양옆 테두리만 밝아서 노트로 안 잡힘 →
                 # 그 줄에서 왼쪽 끝·오른쪽 끝 밝은 점이 레인 폭의 절반 넘게 벌어져 있으면 '고리 옆면'으로 표시
-                cols = self._lane_cols[l]
-                sub = note[:, cols]
-                anyb = sub.any(1)
+                a_, b_ = self._lane_span[l]
+                sub = note[a_:b_]
+                anyb = sub.any(0)
                 if anyb.any():
-                    left = np.argmax(sub, axis=1)
-                    right = sub.shape[1] - 1 - np.argmax(sub[:, ::-1], axis=1)
-                    ring = anyb & ((self.xs[cols][right] - self.xs[cols][left]) >= 0.5 * self.lw)
-            out += self._runs(on, LANES[l], rows, top, ring)
+                    left = np.argmax(sub, axis=0)
+                    right = b_ - a_ - 1 - np.argmax(sub[::-1], axis=0)
+                    ring = anyb & ((self.xs[a_:b_][right] - self.xs[a_:b_][left]) >= 0.5 * self.lw)
+            a_, b_ = self._lane_span[l]
+            out += self._runs(on, LANES[l], rows, top, ring, [w for (_, h), w in wide_ok.items() if c.get("precise") and h in (self.half_of[a_], self.half_of[b_ - 1])])
         return out
 
-    def _own_color(self, m, hsv, cols):
+    @staticmethod
+    def _own_color(m, V):
         """정교한 캡처: 트리거·사이드 색 중 그 줄(반쪽)의 가장 밝은 곳보다 뚜렷이 어두운 점은 위에 겹친 다른 노트로 봄
         (실측: 트리거 한 줄의 밝기는 최대의 80~90%, 겹친 S.F. 빨간 노트는 25~63%)"""
-        q = np.flatnonzero(m.any(1))
-        if not len(q):
-            return m
-        v = np.where(m[q], hsv[q, int(cols[0]):int(cols[-1]) + 1, 2], 0)
-        m = m.copy()
-        m[q] &= v >= 0.7 * v.max(1)[:, None]
-        return m
+        v = V * m.view(np.uint8)
+        return m & (v >= np.ceil(0.7 * v.max(0)).astype(np.uint8))
 
-    def _drop_wide_color(self, on, l, bright, lcs, blc):
+    def _drop_wide_color(self, on, l, bright, lcs, blc, own, wide_ok):
         """R23 겹친 노트 사이로 보이는 트리거·사이드를 레인 노트로 읽지 않음 (on에서 그 줄을 뺌).
         예: 8B 트리거 위에 L1·L3 노트가 겹치면 가운데 L2 자리에 트리거 색만 남아 L2 노트로 잡혔다. 위의 '반폭 노트 조각' 규칙은
         그 색이 화면 끝이나 옆 레인까지 이어져야 해서, 양옆이 가려진 가운데 레인(L2·L5)은 알아보지 못했다.
         조건: 레인이 그 색으로 꽉 참 + 같은 쪽 나머지 레인도 모두 노트로 덮임 (반폭 노트라면 덮이지 않은 레인에도 그 색이 보여야 함).
         일반 노트가 그 색인 스킨: 나머지 레인이 비었는데 혼자 그 색인 줄이 더 많이 보이므로, 그런 색에는 쓰지 않음"""
-        h3 = l // 3 * 3
+        h3, need = l // 3 * 3, int(np.ceil(0.75 * self._full_n[l]))
         for k, name in enumerate("ts"):
             lc = lcs.get(name)
             if lc is None:
                 continue
-            q = np.flatnonzero((lc[:, l] >= 0.75 * self._full_n[l]) & on)
+            q = ((lc[l] >= need) & on).nonzero()[0]
+            if len(q) and own is not None:              # 겹친 어두운 노트는 트리거·사이드 색으로 세지 않음 (빼면 줄기만 하므로 여기서만)
+                a_, b_ = self._lane_span[l]
+                c0 = self._half_span[l // 3][0]
+                q = q[self._count(own(name, l // 3)[a_ - c0:b_ - c0], [(0, b_ - a_)])[0][q] >= need]
             if not len(q):
                 continue
             if not blc:
-                blc.append(np.add.reduceat(bright.view(np.uint8), self._full_starts, axis=1, dtype=np.int16)
-                           >= self.c["lane_frac"] * self._full_n)
+                blc.append(self._count(bright, self._full_span))
             o1, o2 = [o for o in (h3, h3 + 1, h3 + 2) if o != l]
-            cov = blc[0][q, o1] & blc[0][q, o2]
+            c1, c2 = blc[0][o1][q], blc[0][o2][q]
+            # 다른 색 반폭 노트(예: 사이드 롱노트 몸통)가 그대로 보이는 레인은 '노트로 덮인' 것이 아님: 이 색의 반폭 노트가 있었다면 거기에도
+            # 이 색이 보여야 함 → 사이드 몸통 위의 어두운 빨강 L2·L5(S.F. 스킨)를 트리거로 보고 지우던 것
+            ot = "s" if name == "t" else "t"
+            w = wide_ok.get((ot, l // 3)) if own is not None else None
+            if w is not None:
+                c1, c2 = c1 - lcs[ot][o1][q] * w[q], c2 - lcs[ot][o2][q] * w[q]
+            cov = (c1 >= self.c["lane_frac"] * self._full_n[o1]) & (c2 >= self.c["lane_frac"] * self._full_n[o2])
             n = int(np.count_nonzero(cov))
             self._wide_seen[k][0] += n
             self._wide_seen[k][1] += len(q) - n
             if n and self._wide_seen[k][0] > self._wide_seen[k][1]:
                 on[q[cov]] = False
 
-    def _runs(self, mask, ch, rows, top, ring=None):
+    def _runs(self, mask, ch, rows, top, ring=None, wide=()):
         res = []
-        if not mask.any():
+        st, en = _edges(mask)
+        if not len(st):
             return res
+        bd = self.band
+
+        def fill(ok):
+            # 이웃한 두 조각 사이의 틈을 메움 (가림 구간에 걸친 틈은 빼고)
+            nonlocal st, en
+            hit = False
+            for i in range(len(st) - 1):
+                a, b = en[i], st[i + 1]
+                if ok(i, b - a) and not (bd is not None and a <= bd[0] < b + 1 and bd[1] > a):
+                    mask[a:b] = hit = True
+            if hit:
+                st, en = _edges(mask)
         # 1) 노트 내부 무늬로 생긴 짧은 틈 메우기
         g = max(3, int(self.lw * 0.08))
-        st, en = _edges(mask)
-        for a, b in zip(en[:-1], st[1:]):
-            if b - a <= g and not (self.band is not None and a <= self.band[0] < b + 1 and self.band[1] > a):
-                mask[a:b] = True
+        fill(lambda i, w: w <= g)
         # 2) 속 빈 테두리 노트: 얇은 위 테두리와 얇은 아래 테두리 사이를 메움 (둘 다 얇을 때만)
         thin = max(2, int(self.lw * 0.15))
         g2 = max(4, int(self.lw * float(self.c.get("gap_frac", 0.35))))
-        st, en = _edges(mask)
-        for i in range(len(st) - 1):
-            a, b = en[i], st[i + 1]
-            if b - a <= g2 and en[i] - st[i] <= thin and en[i + 1] - st[i + 1] <= thin and \
-                    not (self.band is not None and a <= self.band[0] < b + 1 and self.band[1] > a):
-                mask[a:b] = True
+        #    단, 두 조각이 반폭 노트 하나의 맨 윗줄과 맨 아랫줄이면 속 빈 노트가 아님: 사이드 롱의 초록 빛이 겹치면 트리거 가장자리 한 줄만
+        #    트리거 색에서 벗어나 남고, 그 두 줄이 이어져 없는 노트가 되었음 (INTO THE CHAOS 8B 영상 36.42 L5, 105.50 L2, 112.12 L1)
+        edge = []
+
+        def wide_edge(i):
+            if not edge:
+                edge.append([(a, b) for w in wide for a, b in zip(*_edges(w))])
+            return any(abs(st[i] - a) <= 1 and abs(en[i + 1] - b) <= 1 for a, b in edge[0])
+        fill(lambda i, w: w <= g2 and en[i] - st[i] <= thin and en[i + 1] - st[i + 1] <= thin and not (len(wide) and wide_edge(i)))
         # 3) 고리 모양 동그란 노트: 위 테두리 / (가운데 무늬) / 아래 테두리 조각 사이가 전부 '고리 옆면' 줄이고,
         #    합친 높이가 레인 폭 정도(동그라미 지름, 0.7~1.35배)이면 한 노트로 합친다
         if ring is not None:
-            st, en = _edges(mask)
-            bd = self.band
             i = 0
             while i < len(st) - 1:
                 j = i
@@ -437,13 +482,12 @@ class NoteTracker:
                 if j > i and (en[j] - st[i] >= 0.7 * self.lw or clipped):
                     mask[st[i]:en[j]] = True
                 i = j + 1
-        starts, ends = _edges(mask)
-        ends = ends - 1
+            st, en = _edges(mask)
         min_h = max(3, int(self.lw * 0.18))   # 노트 두께의 절반 정도 미만은 잡음
         # 얇은 노트 스킨(4B·5B): 화면 위쪽에서 내려오는 노트가 얇은 것이 더 많을 때만 더 얇은 것도 노트로 봄 (_learn_thin)
         low_h, half = max(3, int(self.hu * 0.18)), rows // 2
-        bd = self.band
-        for s, e in zip(starts, ends):
+        for s, e in zip(st, en):
+            e -= 1
             ct = s == 0 or (bd is not None and s == bd[1])        # 위쪽이 가려짐
             cb = e == rows - 1 or (bd is not None and e == bd[0] - 1)   # 아래쪽이 가려짐
             if not ct and not cb:
@@ -451,7 +495,7 @@ class NoteTracker:
                 if h < low_h:
                     continue
                 if low_h < min_h and e < half and h <= 0.5 * self.lw:
-                    self._tap_now.append((ch, int(e), int(h), bool(h < min_h)))
+                    self._tap_now.append((ch, e, h, h < min_h))
                 if h < min_h and not self._thin:
                     continue
             res.append((ch, s + top, e + top, ct, cb))
@@ -518,7 +562,7 @@ class NoteTracker:
         if allr:
             rs = np.array([a[0] for a in allr])
             band = max(3.0, 0.35 * hh)
-            score = np.array([(np.abs(rs - r0) <= band).sum() - 0.001 * abs(r0) for r0 in rs])
+            score = (np.abs(rs - rs[:, None]) <= band).sum(1) - 0.001 * np.abs(rs)
             # v0.6.2: 화면은 뒤로(위로) 가지 않는다. 같은 레인에 노트가 촘촘히 같은 간격으로 이어지면
             # '노트 한 칸만큼 위로 올라감'도 덩어리가 똑같이(오히려 더 많이) 맞아 보여서, 그걸 고르면 판정선 아래
             # 가려진 노트들이 도로 올라가 도달을 놓쳤다 (The Universe 5B 가운데 연타: 17개 중 4개만 도달).
@@ -526,7 +570,7 @@ class NoteTracker:
             fwd = (S_pred + rs) >= self.S - max(2.0, 0.2 * v * dt)
             if fwd.any():
                 score = np.where(fwd, score, -1e9)
-            r_star = rs[int(np.argmax(score))]
+            r_star = float(rs[int(np.argmax(score))])
             used_b, used_n = set(), set()
             for r, bi, nt in sorted(allr, key=lambda a: abs(a[0] - r_star)):
                 if abs(r - r_star) > band or bi in used_b or id(nt) in used_n:
@@ -534,7 +578,7 @@ class NoteTracker:
                 used_b.add(bi); used_n.add(id(nt))
                 resid.append(r); pairs.append((bi, nt))
         observed = len(resid) > 0
-        corr = float(np.median(resid)) if observed else 0.0
+        corr = med(resid) if observed else 0.0
         movable = [b for b in blobs if not b[4]]
         self._lost = 0 if (observed or not movable) else self._lost + 1
         S_now = S_pred + corr
@@ -572,6 +616,10 @@ class NoteTracker:
             if self.debug:
                 nt.obs = (nt.obs or []) + [(t, bt, tp, ct)]
             hgt = bt - tp + 1
+            if ch[0] == "L" and not ct and not cb and 0.15 * self.hu <= hgt <= 1.2 * self.lw:
+                # 롱노트로 보고 있는 것도 온전히 보이면 두께를 배움. 예전에는 짧은 노트로 본 것만 배워서, 앞 곡의 얇은 스킨 두께가 남은 채
+                # 두꺼운(동그란) 스킨으로 바꾸면 전부 롱노트로 보고 새 두께를 끝내 못 배웠음 → 레인 노트만 10~15ms 일찍 도달
+                self._learn_tap(hgt)
             if hgt > self.long_thr():
                 if not nt.long:
                     nt.long = True
@@ -583,10 +631,8 @@ class NoteTracker:
                     self._learn_wide(ch, hgt)
                     nt.h = hgt if nt.n < 3 else (nt.h * 0.7 + hgt * 0.3)
                 elif 0.15 * self.hu <= hgt <= 1.2 * self.lw:
-                    self._tap_h.append(hgt)
-                    if len(self._tap_h) > 400:
-                        self._tap_h = self._tap_h[-400:]
-                    self.head_h = float(np.median(self._tap_h))
+                    if cb:
+                        self._learn_tap(hgt)
                     nt.h = hgt if nt.n < 3 else (nt.h * 0.7 + hgt * 0.3)
         matched_idx = {obsl[oi][2] for oi in matched_obs if not obsl[oi][0].endswith("^")}
         new_tops = [obsl[oi] for oi in range(len(obsl))
@@ -913,18 +959,21 @@ class NoteTracker:
             return None
         ts = np.array([o[0] for o in obs]) - t
         ss = np.array([o[1] for o in obs])
-        keep = np.ones(len(ts), bool)
-        drop_max = max(2, len(ts) // 4)
+        keep, n, drop = None, len(ts), max(2, len(ts) // 4)
         while True:
-            k, c0 = _line(ts[keep], ss[keep])
-            r = ss - (k * ts + c0)
-            ra = np.where(keep, np.abs(r), -1.0)
-            w = int(np.argmax(ra))
+            k, c0 = _line(ts, ss) if keep is None else _line(ts[keep], ss[keep])
+            ra = np.abs(ss - (k * ts + c0))
+            if keep is not None:
+                ra[~keep] = -1.0
+            w = int(ra.argmax())
             if ra[w] <= 3.0:
                 break
-            if (~keep).sum() >= drop_max or keep.sum() <= 5:
+            if drop <= 0 or n <= 5:
                 return float(c0), float(k), False
+            if keep is None:
+                keep = np.ones(n, bool)
             keep[w] = False                       # 가장 크게 벗어난 점(늦게 찍힌 프레임 등)을 빼고 다시
+            n, drop = n - 1, drop - 1
         ok = k > 0.05
         return float(c0), float(k), bool(ok)
 
@@ -957,7 +1006,20 @@ class NoteTracker:
     # 두께를 아직 못 잰 동안 쓰는 값: 일반 노트의 몇 배인지 (기본 노트 모양: 일반 31, 트리거 26, 사이드 22 px)
     WIDE_RATIO = {"T": 26 / 31.0, "S": 22 / 31.0}
 
+    def _learn_tap(self, h):
+        self._tap_h.append(h)
+        insort(self._tap_s, h)                    # 가운데 값만 필요: 크기순 목록을 같이 두고 바로 꺼냄
+        if len(self._tap_h) > 400:
+            del self._tap_s[bisect_left(self._tap_s, self._tap_h.popleft())]
+        q, m = self._tap_s, len(self._tap_s) // 2
+        self.head_h = float(q[m] if len(q) % 2 else (q[m - 1] + q[m]) / 2.0)
+
     def _learn_wide(self, ch, h):
+        # 정교한 캡처: 짧은 노트를 아직 못 본 동안(long_thr가 넉넉할 때)엔 롱노트 토막도 여기로 와서 두께가 130px로 굳고
+        # 트리거·사이드 롱노트 도달이 40ms 늦어졌음 → 보통 노트 두께의 1.8배(롱노트로 보는 비율)까지만 배움. 일반 노트가 얇게 재진 때
+        # (얇은 스킨, 화면 위에 가만히 있는 글자를 잰 때)는 화면 크기로 정한 처음 값을 씀: 트리거까지 얇은 것은 아님
+        if self.c.get("precise") and h > 1.8 * max(self.head_h, 0.33 * self.hu) * self.WIDE_RATIO[ch[0]]:
+            return
         q = self._wide_h[ch[0]]
         q.append(h)
         if len(q) > 400:
@@ -968,7 +1030,7 @@ class NoteTracker:
         if ch[0] not in self.WIDE_RATIO:
             return self.head_h
         q = self._wide_h[ch[0]]
-        return float(np.median(q)) if len(q) >= 15 else self.head_h * self.WIDE_RATIO[ch[0]]
+        return med(q) if len(q) >= 15 else self.head_h * self.WIDE_RATIO[ch[0]]
 
     def long_thr(self):
         """이 높이보다 크면 롱노트. 노트 두께를 충분히 재기 전에는 넉넉하게 (동그란·큰 노트를 롱노트로 오해하지 않게)"""
@@ -1080,13 +1142,17 @@ class LaneFinder:
         self.obs, self.prev, self.count = [], None, 0
 
     def fit(self, x, w):
-        """왼쪽 x, 폭 w인 노트가 맞는 레인 수 (없으면 0). 폭과 자리를 같이 보면 4/5/6레인이 겹치지 않는다"""
+        """왼쪽 x, 폭 w인 노트가 맞는 레인 수 (없으면 0). 노트는 레인보다 넓지 않고 늘 레인 한가운데에 있다.
+        레인 한가운데 자리가 4/5/6레인마다 달라서 자리로 가른다. 폭으로는 가르지 않는다: 동그란 노트는 레인을 다 채우지
+        않음 (GROOVE COASTER 4B는 120px 레인에 84px → 레인의 75%가 안 된다고 다 버려서 4B를 못 알아냈음)"""
         c = x + w / 2.0 - self.INSET * self.W
+        best = (0, 0)
         for n in (4, 5, 6):
             lw = (1.0 - 2.0 * self.INSET) * self.W / n
-            if 0.75 * lw <= w <= 1.04 * lw and abs(c / lw - int(c / lw) - 0.5) < 0.06:
-                return n
-        return 0
+            d = abs(c / lw - int(c / lw) - 0.5)
+            if 0.5 * lw <= w <= 1.04 * lw and d < 0.06 and (not best[1] or d * lw < best[0]):
+                best = (d * lw, n)
+        return best[1]
 
     @staticmethod
     def _boxes(m, lo, hi):
@@ -1100,8 +1166,7 @@ class LaneFinder:
             return None
         top, occ = int(self.g["top"]), int(self.g["occl_y"])
         x0, x1 = int(self.g["x0"]), int(self.g["x1"])
-        hsv = cv2.cvtColor(np.ascontiguousarray(frame[top:occ:3, x0:x1:2]), cv2.COLOR_BGR2HSV)
-        H, S, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        H, S, V = cv2.split(cv2.cvtColor(_every(frame[top:occ:3], x0, 2, (x1 - x0 + 1) // 2), cv2.COLOR_BGR2HSV))
         c = self.c
         colored = S >= c["sat_min"]
         m = (V >= c["v_min"]) & ~(colored & (((H >= c["trig_h"][0]) & (H <= c["trig_h"][1]))
@@ -1277,8 +1342,11 @@ class JudgeLineWatch:
     feed() 반환: "end"(곡 끝) / "start"(판정선이 다시 보임) / None
     """
 
-    def __init__(self, geom: dict, ncol: int = 64):
+    def __init__(self, geom: dict, ncol: int = 64, ref=None):
         x0, x1 = geom["x0"], geom["x1"]
+        self.ref = None if ref is None else np.asarray(ref, np.float32)   # 저장해 둔 판정선 모양. 버튼 수·게임 모드가 달라도 같음
+        self.sure = False        # 이 곡에서 저장해 둔 모양이 잘 보였음 → 곡 중에 새로 외우지 않음
+        self.by_line = False     # 이 곡의 끝을 판정선이 사라진 것으로 알았음 (모양이 맞았다는 뜻)
         self.xs = np.linspace(x0 + 2, x1 - 2, ncol).astype(int)
         self.y = int(round(geom["judge_y"]))
         self.buf = []            # (t, band) 최근 2.5초
@@ -1293,16 +1361,18 @@ class JudgeLineWatch:
         self.last_arr = None
         self._tops = []          # 최근 몇 프레임의 '아래가 가려진 덩어리' 윗끝 {레인: [y]}
         self._gated = []         # '곡 끝' 상태에서 버려진 확실한 도달 시각 (다시 시작 감지용)
+        self.good = None         # 이 곡에서 잘 보이던 판정선 (모양, 보인 수, 본 수): 새로 외운 모양이 틀렸을 때 되돌림
         self.start_kind = None   # 마지막 '다시 시작'의 근거: "judge"(판정선 보임) / "reopen"(도달이 꾸준히 나옴)
 
     def _band(self, frame):
         y0 = max(0, self.y - 2)
         return frame[y0:self.y + 3].take(self.xs, axis=1).astype(np.float32)
 
-    def visible(self, band):
-        if self.tmpl is None or band.shape != self.tmpl.shape:
+    def visible(self, band, ref=None):
+        ref = self.tmpl if ref is None else ref
+        if ref is None or band.shape != ref.shape:
             return False
-        d = np.abs(band - self.tmpl).mean(axis=(0, 2))
+        d = np.abs(band - ref).mean(axis=(0, 2))
         return float((d < 40).mean()) > 0.45
 
     def cover_from(self, blobs, t):
@@ -1343,15 +1413,22 @@ class JudgeLineWatch:
             return
         r = self._w_seen / max(1, self._w_n)
         self._w_t, self._w_n, self._w_seen = t, 0, 0
-        if r >= 0.3 or len(self.buf) < 60:
+        if r >= 0.3 or self.sure:
             return
-        bands = np.stack([b for _, b in self.buf])
+        # 마지막 도달까지의 화면만 봄: 그 뒤는 곡을 나간 메뉴일 수 있음. 메뉴 그림을 판정선으로 외우면 메뉴 내내 '보임'이 되어 곡 끝을 못 냄
+        # (오픈매치를 중간에 나가고 40초 뒤에 친 래더가 앞 곡에 붙어 저장됨, 12-25 01:55)
+        bands = [b for tt, b in self.buf if self.last_arr is not None and tt <= self.last_arr]
+        if len(bands) < 60:
+            return
+        bands = np.stack(bands)
         cand = np.median(bands, axis=0)
 
         def score(tm):
             d = np.abs(bands - tm[None]).mean(axis=(1, 3))
             return int(((d < 40).mean(axis=1) > 0.45).sum())
         if self.tmpl is None or score(cand) > score(self.tmpl) * 1.5 + 5:
+            if self.samp_n > 200 and self.shape_ok():      # 잘 보이던 모양은 간직함: 곡이 끝난 뒤 메뉴 그림을 외운 것일 수 있음
+                self.good = (self.tmpl, self.seen_n, self.samp_n)
             self.tmpl = cand
             self.seen_n = self.samp_n = 0
 
@@ -1364,6 +1441,37 @@ class JudgeLineWatch:
         self.playing = False
         self._gated = []
         return True
+
+    def close(self):
+        """결과 화면을 읽음 = 곡이 확실히 끝남. 판정선으로 곡 끝을 못 알아챘을 때 바깥에서 닫는다. 이미 끝난 상태였으면 False
+        (안 닫으면 다음 곡을 앞 곡의 계속으로 보아 버튼을 새로 정하지 않음: 8B 다음에 친 6B가 8B로 저장됨)"""
+        if self.ended:
+            return False
+        self.playing, self.ended, self._gated = False, True, []
+        self._back()
+        return True
+
+    def _back(self):
+        """새로 외운 모양도 안 보임 → 이 곡에서 잘 보이던 모양으로 되돌림
+        (메뉴 그림을 판정선으로 외워 곡 끝을 끝내 못 알아채던 문제: 8B 다음에 친 6B가 8B로 저장됨)"""
+        if self.good is not None and not self.shape_ok():
+            self.tmpl, self.seen_n, self.samp_n = self.good
+            self.good = None
+
+    def shape_ok(self):
+        """기억한 판정선 모양을 믿을 수 있는가 (이번 곡에서 15% 넘게 보였음: 스스로 곡 끝을 정할 때와 같은 기준)"""
+        return self.sure or (self.tmpl is not None and self.seen_n > 0.15 * self.samp_n)
+
+    def keep(self):
+        """결과 화면까지 확인된 곡의 판정선 모양을 간직함: 다음 곡부터는 외우지 않고 이것을 씀.
+        간직한 모양이 이 곡에서도 맞았으면 그대로 둠(None). 새로 간직했으면 그 모양 (기어 스킨을 바꿨거나 처음)"""
+        if self.sure or self.tmpl is None:
+            return None
+        # 판정선이 맞다는 근거: 사라져서 곡 끝을 알았거나, 곡 동안 잘 보이다가 지금(결과 화면)은 안 보임
+        if not self.by_line and not (self.samp_n > 200 and self.shape_ok() and self.buf and not self.visible(self.buf[-1][1])):
+            return None
+        self.ref = self.tmpl
+        return self.ref
 
     def feed(self, frame, t, arrived: bool, covered: bool, gated: int = 0):
         """arrived: 이번 프레임에 확실한 도달이 있었음 / covered: 판정선 쪽으로 이어지는 노트가 보임
@@ -1383,10 +1491,16 @@ class JudgeLineWatch:
         if arrived and not self.playing:
             # 곡 시작: 첫 도달 0.5~2초 전 판정선 줄의 중앙값을 판정선 모양으로
             old = [b for tt, b in self.buf if 500.0 <= t - tt <= 2000.0]
-            if len(old) >= 5:
+            if self.ref is not None:
+                self.tmpl = self.ref
+            elif len(old) >= 5:
                 self.tmpl = np.median(np.stack(old), axis=0)
             self.playing, self.ended = True, False
+            self.sure = self.by_line = False
+            self.ref_n = self.ref_seen = 0         # 간직한 모양이 이 곡에서 보인 수
+            self._w_t, self._w_n, self._w_seen = t, 0, 0       # 2.5초 지켜본 뒤에만 다시 외움 (안 하면 첫 화면 한 장으로 바로 바꿈)
             self.seen_n = self.samp_n = 0
+            self.good = None
             self.last_seen = t
         vis = self.visible(band)
         if vis:
@@ -1411,12 +1525,24 @@ class JudgeLineWatch:
         if self.playing:
             self.samp_n += 1
             self.seen_n += vis
+            if self.ref is not None and not self.sure:
+                self.ref_n += 1
+                self.ref_seen += self.visible(band, self.ref)
+                if self.ref_n > 200 and self.ref_seen > 0.15 * self.ref_n:
+                    self.sure, self.tmpl = True, self.ref
             self._regrab(t, vis)
             if arrived:
                 self.last_seen = max(self.last_seen or t, t - 300.0)
             quiet = t - (self.last_seen or t)
             cov = self.last_cover is not None and t - self.last_cover < 1200.0
-            if quiet > 1200.0 and not cov and self.samp_n > 200 and self.seen_n > 0.15 * self.samp_n:
-                self.playing, self.ended = False, True
-                ev = "end"
+            if quiet > 1200.0 and not cov:
+                self._back()
+                if self.samp_n > 200 and self.shape_ok():
+                    self.playing, self.ended, self.by_line = False, True, True
+                    ev = "end"
+        elif not self.ended and ev is None and self.start_kind == "judge" and self.ref is not None and self.tmpl is self.ref \
+                and t - (self.last_seen or t) > 1200.0:
+            # 기어가 나왔다가 노트가 오기 전에 나감: 곡 끝으로 닫음 (안 닫으면 메뉴 그림을 노트로 받아 곡이 시작된 줄 앎)
+            self.ended = True
+            ev = "end"
         return ev

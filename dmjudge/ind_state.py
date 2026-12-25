@@ -17,7 +17,7 @@ DEFAULTS = {"enabled": True, "y_frac": 0.45, "zone_frac": 0.416, "seconds": 3.0,
             "bar": True}   # 막대 / FAST·SLOW 글자 / 모든 노트 ms
 
 FS_MODES = ("off", "fs", "win")            # FAST/SLOW 글자: 표기 안 함 / 패슬 범위 밖 / 100% 범위 밖
-MS_MODES = ("off", "all", "fs", "win")     # ms 숫자: 표기 안 함 / 모든 노트 / 패슬 범위 밖만 / 100% 범위 밖만
+MS_MODES = ("off", "all", "up", "fs", "win")     # ms 숫자: 표기 안 함 / 모든 노트 / 모든 노트(색은 한 단계 위 판정 기준) / 패슬 범위 밖만 / 100% 범위 밖만
 
 
 def opts_of(cfg):
@@ -39,6 +39,14 @@ def modes_of(o):
     if mm not in MS_MODES:
         mm = "all" if o.get("ms_all") else ("fs" if o.get("fs_text", True) else "off")
     return fm, mm
+
+
+def upper_win(cfg):
+    """한 단계 위 판정의 100% 범위: 노멀이면 하드, 하드면 맥스. 맥스는 위가 없어 맥스 그대로"""
+    p, n = cfg.get("fs_presets") or {}, 125.0 / 3.0
+    win = float(cfg.get("window_ms", 42))
+    up = [w for w in (float(p.get("hard", round(n / 2, 2))), float(p.get("max", round(n / 4, 2)))) if w < win - 0.5]
+    return max(up) if up else win
 
 
 def side_w(o):
@@ -120,6 +128,8 @@ class IndModel:
         look = max(span, FL)
         fs = ses.fs_range()
         fm, mm = modes_of(o)
+        if mm == "up":                       # 모든 노트 ms와 같고, 숫자에 색이 붙는 기준만 다름
+            mm, o["ms_col"] = "all", upper_win(cfg)
         lab_lim = None if fm == "off" else (max(fs, win) if fm == "win" else fs)   # FAST/SLOW 글자가 뜨는 기준
         ms_lim = None if mm in ("off", "all") else (max(fs, win) if mm == "win" else fs)  # ms 숫자가 뜨는 기준
         items = ses.recent_presses(now - look)
@@ -190,7 +200,7 @@ class IndModel:
             else:                       # 막대가 없으면 FAST/SLOW를 숫자 옆에 붙여 보여줌
                 fl = []
         # 새 노트가 찍혔는지만 비교 (경과 시간은 넣지 않음 → 흐려지는 효과는 33ms마다만 다시 그림)
-        sig = (len(vis), n_main, newest_t, vis[-1][0] if vis else None, ses.disp_rev, len(fl), js, win, fs, o["zone_frac"], o["seconds"],
+        sig = (len(vis), n_main, newest_t, vis[-1][0] if vis else None, ses.disp_rev, len(fl), js, win, fs, o.get("ms_col"), o["zone_frac"], o["seconds"],
                last[0] if last else None, last[2] if last else None, o.get("bar", True), fm, mm,
                o.get("fade", "weak"), o.get("text_fade", "end"),
                o.get("text_scale", 1.0), o.get("swap_colors", False))

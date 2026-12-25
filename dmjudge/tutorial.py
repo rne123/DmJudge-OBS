@@ -12,6 +12,8 @@ import time
 import tkinter as tk
 
 from . import config as C
+from . import look
+from .look import pal
 from .keys_win import key_name
 
 STEPS = (("game", "게임 켜기"), ("values", "게임과 똑같이 맞추기"), ("keys", "버튼과 키"), ("play", "한 판 치기"),
@@ -19,7 +21,6 @@ STEPS = (("game", "게임 켜기"), ("values", "게임과 똑같이 맞추기"),
          ("done", "마무리"))
 IDS = [s for s, _ in STEPS]
 JUDGES = (("노멀", "노멀 판정"), ("하드", "하드 판정"), ("맥스", "맥스 판정"))
-GREEN = "#6fd08c"
 # 추천 인디케이터 모양: 100% 범위를 벗어난 노트에만 FAST/SLOW, 숫자는 내 FAST/SLOW 범위 밖만
 IND_BEST = {"seconds": 3.0, "flash_sec": 0.8, "bar": True, "fs_mode": "win", "ms_mode": "fs", "fade": "mid",
             "text_fade": "end", "text_scale": 1.3, "swap_colors": False}
@@ -66,9 +67,8 @@ def next_step(app):
 
 class Tutorial:
     def __init__(self, app, step=None):
-        from .ui import BG, CARD, FOOT
         self.app, self.cfg, self.ses, self.ctrl = app, app.cfg, app.ses, app.ctrl
-        self.BG, self.CARD = BG, CARD
+        self.BG, self.CARD = pal.BG, pal.CARD
         self.auto_state = None          # None / wait / found / done / fail
         self.found = self.skin = self.rec = None
         self.new_geo = False
@@ -80,22 +80,22 @@ class Tutorial:
         self.step = None
         self.live = {}                  # 단계마다 저절로 바뀌는 글자들
         self.pics = []
-        fr = self.frame = tk.Frame(app.root, bg=BG)
+        fr = self.frame = tk.Frame(app.root, bg=pal.BG)
         fr.place(x=0, y=0, relwidth=1, relheight=1)
         fr.lift()
-        top = tk.Frame(fr, bg=BG)
+        top = tk.Frame(fr, bg=pal.BG)
         top.pack(fill="x", padx=18, pady=(14, 0))
-        self.lbl_no = app._lbl(top, "", 9, True, "#8b919f")
+        self.lbl_no = app._lbl(top, "", 9, True, pal.DIM)
         self.lbl_no.pack(side="left")
         app._btn(top, "닫기", self.close).pack(side="right")
-        self.dots = tk.Canvas(fr, bg=BG, height=6, highlightthickness=0)
+        self.dots = tk.Canvas(fr, bg=pal.BG, height=6, highlightthickness=0)
         self.dots.pack(fill="x", padx=18, pady=(8, 0))
         self.dots.bind("<Configure>", lambda e: self._dots())
         self.lbl_t = app._lbl(fr, "", 18, True, anchor="w")
         self.lbl_t.pack(fill="x", padx=18, pady=(10, 0))
         self.lbl_s = app._para(fr, "", 10)
         self.lbl_s.pack(fill="x", padx=18, pady=(2, 4))
-        foot = tk.Frame(fr, bg=FOOT)
+        foot = tk.Frame(fr, bg=pal.FOOT)
         foot.pack(side="bottom", fill="x")
         self.btn_prev = app._btn(foot, "이전", lambda: self.move(-1))
         self.btn_next = app._btn(foot, "다음", self.on_next, primary=True)
@@ -104,7 +104,7 @@ class Tutorial:
         self.btn_next.pack(side="right", padx=(6, 16), pady=10)
         self.btn_skip.pack(side="right", padx=4, pady=10)
         self.btn_prev.pack(side="left", padx=16, pady=10)
-        self.mid = tk.Frame(fr, bg=BG)
+        self.mid = tk.Frame(fr, bg=pal.BG)
         self.mid.pack(fill="both", expand=True, padx=14, pady=(2, 4))
         self.go(step or "home")
 
@@ -118,7 +118,7 @@ class Tutorial:
         w = (W - g * (n - 1)) / n
         for k in range(n):
             x = k * (w + g)
-            cv.create_rectangle(x, 0, x + w, 5, outline="", fill="#ffd166" if k == i else "#5d8f70" if k < i else "#282d39")
+            cv.create_rectangle(x, 0, x + w, 5, outline="", fill=pal.OKC if k == i else pal.DONE if k < i else pal.LINE)
 
     def go(self, step):
         a = self.app
@@ -137,7 +137,6 @@ class Tutorial:
         self.lbl_no.configure(text="튜토리얼" if i < 0 else "튜토리얼 %d / %d" % (i + 1, len(STEPS)))
         self.lbl_t.configure(text="같이 맞춰 볼까요?" if i < 0 else STEPS[i][1])
         self.lbl_s.configure(text="")
-        self.next_ok = True
         self.btn_next.configure(text="다음")
         for b, on in ((self.btn_prev, i >= 0), (self.btn_skip, 0 <= i < len(STEPS) - 1)):
             if on and not b.winfo_manager():
@@ -198,14 +197,14 @@ class Tutorial:
     def card(self, *a, **k):
         return self.app._card(self.body, *a, **k)
 
-    def text(self, p, t, size=10, fg="#eceef2", **k):
-        w = self.app._para(p, t, size, fg=fg, **k)
+    def text(self, p, t, size=10, fg=None, **k):
+        w = self.app._para(p, t, size, fg=fg or pal.FG, **k)
         w.pack(fill="x", pady=1)
         return w
 
     def more(self, p, title, txt):
         """눌러야 펼쳐지는 자세한 설명 (처음인 사람은 건너뛰고, 궁금한 사람만)"""
-        b = tk.Label(p, text="▸ " + title, bg=p["bg"], fg="#8b919f", font=("Malgun Gothic", 9), cursor="hand2", anchor="w")
+        b = tk.Label(p, text="▸ " + title, bg=p["bg"], fg=pal.DIM, font=("Malgun Gothic", 9), cursor="hand2", anchor="w")
         b.pack(fill="x", pady=(6, 0))
         w = self.app._para(p, txt, 9)
 
@@ -223,7 +222,7 @@ class Tutorial:
         """저절로 확인되는 한 줄: 점 + 이름 + 지금 상태"""
         r = tk.Frame(p, bg=p["bg"])
         r.pack(fill="x", pady=3)
-        d = self.app._lbl(r, "●", 11, fg="#555b66")
+        d = self.app._lbl(r, "●", 11, fg=pal.OFF)
         d.pack(side="left", anchor="n")
         self.app._lbl(r, name, 10, True, width=13, anchor="w").pack(side="left", padx=(6, 6), anchor="n")
         t = self.app._para(r, "", 10)
@@ -234,8 +233,8 @@ class Tutorial:
         """ok: True 초록 / False 노랑 / None 회색"""
         if key in self.live:
             d, t = self.live[key]
-            self.app._cfg(d, fg=GREEN if ok else "#ffd166" if ok is False else "#555b66")
-            self.app._cfg(t, text=txt, fg="#eceef2" if ok is not None else "#8b919f")
+            self.app._cfg(d, fg=pal.GREEN if ok else pal.WARN if ok is False else pal.OFF)
+            self.app._cfg(t, text=txt, fg=pal.FG if ok is not None else pal.DIM)
 
     def pic(self, parent, bgr):
         """numpy BGR 그림을 라벨로"""
@@ -261,18 +260,18 @@ class Tutorial:
         for i, (s, name) in enumerate(STEPS):
             r = tk.Frame(c, bg=self.CARD, cursor="hand2")
             r.pack(fill="x")
-            ws = [self.app._lbl(r, "✔" if s in ok else str(i + 1), 11, True, GREEN if s in ok else "#8b919f", width=3),
-                  self.app._lbl(r, name, 11, True, anchor="w", width=19), self.app._lbl(r, sub[s], 9, fg="#8b919f", anchor="w")]
+            ws = [self.app._lbl(r, "✔" if s in ok else str(i + 1), 11, True, pal.GREEN if s in ok else pal.DIM, width=3),
+                  self.app._lbl(r, name, 11, True, anchor="w", width=19), self.app._lbl(r, sub[s], 9, fg=pal.DIM, anchor="w")]
             for w in ws:
                 w.pack(side="left", pady=4)
             for w in [r] + ws:
                 w.bind("<Button-1>", lambda e, s=s: self.go(s))
-                w.bind("<Enter>", lambda e, ws=ws, r=r: [x.configure(bg="#282d39") for x in [r] + ws])
+                w.bind("<Enter>", lambda e, ws=ws, r=r: [x.configure(bg=pal.LINE) for x in [r] + ws])
                 w.bind("<Leave>", lambda e, ws=ws, r=r: [x.configure(bg=self.CARD) for x in [r] + ws])
         c = self.card("먼저 알아 두면 좋아요")
         self.text(c, "디맥냥이는 화면을 보고 노트가 판정선에 닿는 순간을 재서, 내가 누른 순간과 비교해요. "
-                     "게임 메모리는 읽지 않고, 인터넷으로 보내는 것도 없어요.", 9, "#8b919f")
-        self.text(c, "연습용 도구예요. 래더·버서스 같은 대전 모드에서는 권하지 않아요.", 9, "#8b919f")
+                     "게임 메모리는 읽지 않고, 인터넷으로 보내는 것도 없어요.", 9, pal.DIM)
+        self.text(c, "연습용 도구예요. 래더·버서스 같은 대전 모드에서는 권하지 않아요.", 9, pal.DIM)
         self.btn_next.configure(text="처음부터 시작" if self.start_at == IDS[0] else
                                 "이어서 하기: " + dict(STEPS)[self.start_at])
 
@@ -314,7 +313,7 @@ class Tutorial:
         a._spin(r, a.var_judge, -150, 150, 1, "%.0f", a.on_settings).pack(side="left")
         r = a._row(c, "출력 타이밍")
         a._spin(r, a.var_out, -150, 150, 1, "%.0f", a.on_settings).pack(side="left")
-        self.text(c, "지금 좋은 값을 찾으려고 하지 않아도 돼요. 나에게 맞는 값은 뒤에서 알려 드려요.", 9, "#8b919f")
+        self.text(c, "지금 좋은 값을 찾으려고 하지 않아도 돼요. 나에게 맞는 값은 뒤에서 알려 드려요.", 9, pal.DIM)
         self.more(c, "둘이 뭐가 달라요?", "판정 타이밍은 '언제 누르면 100%인지'를, 출력 타이밍은 '노트가 언제 내려오는지'를 옮기는 값이에요. "
                                    "디맥냥이는 이 숫자를 보고 게임과 같은 기준으로 계산하니, 게임에서 바꾸면 여기도 꼭 같이 바꿔 주세요.")
         c = self.card("판정 종류", "잘 모르면 노멀이에요. 미션·일부 대전은 하드일 수 있어요.")
@@ -322,7 +321,7 @@ class Tutorial:
         r = tk.Frame(c, bg=self.CARD)
         r.pack(fill="x")
         for n, full in JUDGES:
-            tk.Radiobutton(r, text=n, value=full, variable=self.var_j, command=self.on_judge, **a._ckw(r)).pack(side="left", padx=(0, 14))
+            tk.Radiobutton(r, text=n, value=full, variable=self.var_j, command=self.on_judge, **look.toggle_kw(r, True)).pack(side="left", padx=(0, 14))
         self.more(c, "더 좁은 기준으로 연습하고 싶어요", "[판정·영점] 탭에서 [자세히 보기]를 켜면 'FAST/SLOW 범위'를 따로 정할 수 있어요. "
                                                 "게임은 노멀로 치면서, 디맥냥이는 하드만큼 좁게 알려 주게 할 수 있어요.")
         c = self.card("게임에서 켜 두면 좋은 것")
@@ -351,21 +350,21 @@ class Tutorial:
         self.kmode = self.cfg.get("mode") if self.cfg.get("mode") in C.MODES else "4B"
         self.kbtns = {}
         for m in C.MODES:
-            x = tk.Button(h, text=m, width=6, relief="flat", bd=0, font=("Malgun Gothic", 11, "bold"), takefocus=0, cursor="hand2",
+            x = look.Btn(h, text=m, width=6, relief="flat", bd=0, font=("Malgun Gothic", 11, "bold"), takefocus=0, cursor="hand2",
                           command=lambda m=m: self.set_kmode(m))
             x.pack(side="left", padx=(0, 4))
             self.kbtns[m] = x
         self.btn_seq = a._btn(h, "순서대로 다시 정하기", self.seq_toggle)
         self.btn_seq.pack(side="right")
-        self.kcv = tk.Canvas(c, height=230, width=200, bg="#101217", highlightthickness=0)
+        self.kcv = tk.Canvas(c, height=230, width=200, bg="#0f1116", highlightthickness=0)
         self.kcv.pack(fill="x", pady=(10, 4))
         self.kcv.bind("<Configure>", lambda e: self.draw_keys())
-        self.lbl_k = self.text(c, "", 11, "#ffd166")
+        self.lbl_k = self.text(c, "", 11, pal.OKC)
         c = self.card("여러 버튼을 치나요?")
         self.var_auto = tk.IntVar(value=1 if self.cfg.get("auto_mode") or not self.cfg.get("mode_picked") else 0)
         a._ck(c, "4·5·6·8버튼을 저절로 알아보기 (추천)", self.var_auto, lambda: None).pack(anchor="w")
         self.text(c, "켜 두면 버튼을 바꿔 칠 때 디맥냥이를 만질 필요가 없어요. 대신 치는 버튼마다 키가 맞아야 하니, "
-                     "위에서 버튼을 바꿔 가며 한 번씩 확인해 주세요.", 9, "#8b919f")
+                     "위에서 버튼을 바꿔 가며 한 번씩 확인해 주세요.", 9, pal.DIM)
         self.seq = None
         self.hot = {}
         a.key_watch = self.on_key
@@ -383,12 +382,13 @@ class Tutorial:
         self.kmode = m
         for k, x in self.kbtns.items():
             on = k == m
-            x.configure(bg="#ffd166" if on else "#2a2f3c", fg="#15171c" if on else "#eceef2",
-                        activebackground="#ffe09a" if on else "#3a4152")
+            x.configure(bg=pal.OKC if on else pal.BTN, fg=pal.INK if on else pal.FG,
+                        activebackground=pal.OKC_ON if on else pal.BTN_ON)
         self.say_keys()
         self.draw_keys()
 
-    def say_keys(self, t=None, fg="#ffd166"):
+    def say_keys(self, t=None, fg=None):
+        fg = fg or pal.OKC
         no = [C.CH_LABEL[c] for c in self.chans() if not self.keys_of(c)]
         self.lbl_k.configure(fg=fg, text=t or ("키가 비어 있어요: " + ", ".join(no) if no else
                                               "다르면 그 칸을 눌러서 키를 바꿔 주세요. (한 칸에 두 키를 쓰면 [키 설정]에서 추가)"))
@@ -404,19 +404,19 @@ class Tutorial:
         x0 = (W - gw) / 2.0
         lw = gw / n
         self.boxes = {}
-        rows = [("S", 176, "#3a2a55")] + ([("T", 118, "#5a3a20")] if self.kmode == "8B" else [])
+        rows = [("S", 176, look._mix("#0b0c10", pal.SIDE, .34))] + ([("T", 118, look._mix("#0b0c10", pal.TRIG, .34))] if self.kmode == "8B" else [])
         lane_y = 48 if self.kmode == "8B" else 100
-        cv.create_rectangle(x0 - 4, 14, x0 + gw + 4, 226, fill="#0b0c10", outline="#282d39")
+        cv.create_rectangle(x0 - 4, 14, x0 + gw + 4, 226, fill="#0b0c10", outline="#272c37")
         want = self.seq[0][self.seq[1]] if self.seq else None
 
         def box(ch, xa, ya, xb, yb, col):
             lit, sel = ch in self.hot, ch == want
-            cv.create_rectangle(xa, ya, xb, yb, fill="#ffd166" if lit else "#4a4224" if sel else col,
-                                outline="#ffd166" if sel or lit else "#3a4152", width=2 if sel else 1, tags=ch)
+            cv.create_rectangle(xa, ya, xb, yb, fill=pal.OKC if lit else "#4a4224" if sel else col,
+                                outline=pal.OKC if sel or lit else "#3a4152", width=2 if sel else 1, tags=ch)
             ks = self.keys_of(ch)
             tx = " / ".join(key_name(k) for k in ks) or "없음"
             cv.create_text((xa + xb) / 2, (ya + yb) / 2, text=tx, tags=ch, width=xb - xa - 4, justify="center",
-                           fill="#15171c" if lit else "#eceef2" if ks else "#ff5a5a",
+                           fill=pal.INK if lit else "#eceef2" if ks else "#ff5a5a",
                            font=("Malgun Gothic", 11 if len(tx) < 6 else 9, "bold"))
             cv.tag_bind(ch, "<Button-1>", lambda e, ch=ch: self.bind_one(ch))
         for i in range(n):
@@ -439,7 +439,7 @@ class Tutorial:
         for c in hit:
             self.hot[c] = time.time()
         if hit:
-            self.say_keys("%s → %s" % (key_name(kid), ", ".join(C.CH_LABEL[c] for c in hit)), GREEN)
+            self.say_keys("%s → %s" % (key_name(kid), ", ".join(C.CH_LABEL[c] for c in hit)), pal.GREEN)
             self.app.root.after(260, self.cool)
         else:
             self.say_keys("%s 키는 %s에서 안 써요. 게임에서 이 키를 쓰면, 그 자리 칸을 누른 다음 이 키를 눌러 주세요." % (
@@ -495,7 +495,7 @@ class Tutorial:
                 self._ask()
             else:
                 self.seq_stop()
-                self.say_keys("정했어요. 한 번씩 눌러서 확인해 보세요.", GREEN)
+                self.say_keys("정했어요. 한 번씩 눌러서 확인해 보세요.", pal.GREEN)
                 self.draw_keys()
         self.app.bind_req = got
 
@@ -664,9 +664,9 @@ class Tutorial:
             m = self.skin.get("match")
             self.text(r, self.skin_text() + (". 누른 키 %d번 중 %d번이 노트와 맞았어요." % (m[1], m[0]) if m and m[1] else ""))
         else:
-            self.text(r, "보통 스킨이면 모두 꺼 두면 돼요.", 9, "#8b919f")
+            self.text(r, "보통 스킨이면 모두 꺼 두면 돼요.", 9, pal.DIM)
         if f and self.over and self.rec is None:
-            self.text(r, "결과 화면은 못 읽었어요. 게임 창이 화면을 꽉 채우는지, 디맥냥이 창이 결과 숫자를 가리지 않는지 봐 주세요.", 9, "#ffd166")
+            self.text(r, "결과 화면은 못 읽었어요. 게임 창이 화면을 꽉 채우는지, 디맥냥이 창이 결과 숫자를 가리지 않는지 봐 주세요.", 9, pal.WARN)
         self.sk = {}
         from .autoset import SKIN_KEYS, SKIN_NAME
         for k in SKIN_KEYS:
@@ -706,7 +706,7 @@ class Tutorial:
         w.add(a._btn(w, "한 판 다시 치기", self.again), 0, 6)
         if self.new_geo and self.old[0]:
             w.add(a._btn(w, "전에 쓰던 영역으로", self.undo), 0, 6)
-        self.lbl_c = self.text(c, "", 9, "#ffd166")
+        self.lbl_c = self.text(c, "", 9, pal.WARN)
         self.btn_next.configure(text="이대로 쓰기")
 
     def by_pos(self, pos):
@@ -794,12 +794,12 @@ class Tutorial:
         c = self.card("이렇게 보여요")
         self.pbox = tk.Frame(c, bg=self.CARD)
         self.pbox.pack(anchor="w")
-        self.text(c, "가운데 흰 선 = 딱 맞음 · 왼쪽 = 빠름 · 오른쪽 = 늦음 · 굵은 선 = 방금 친 노트 · 아래 화살표 = 최근 20개 평균", 9, "#8b919f")
+        self.text(c, "가운데 흰 선 = 딱 맞음 · 왼쪽 = 빠름 · 오른쪽 = 늦음 · 굵은 선 = 방금 친 노트 · 아래 화살표 = 최근 20개 평균", 9, pal.DIM)
         f = tk.Frame(c, bg=self.CARD)
         f.pack(fill="x", pady=(8, 0))
         a._btn(f, "추천 모양으로", self.ind_best, primary=True).pack(side="left")
         a._btn(f, "내 마음대로 바꾸기", lambda: self.leave_to("인디케이터")).pack(side="left", padx=6)
-        self.lbl_i = self.text(c, "", 9, GREEN)
+        self.lbl_i = self.text(c, "", 9, pal.GREEN)
         if not obs:
             c = self.card("자리와 크기", "기어 가운데, 판정선에서 조금 위가 기본이에요. 치면서 눈에 들어오는 높이로 옮겨 보세요.")
             f = tk.Frame(c, bg=self.CARD)
@@ -816,7 +816,7 @@ class Tutorial:
         a._ck(f, "OBS로 내보내기", a.var_obs, a.on_obs).pack(side="left", padx=(0, 10))
         a._btn(f, "주소 복사", self.obs_copy).pack(side="left")
         a._btn(f, "브라우저로 보기", a.on_obs_open).pack(side="left", padx=6)
-        self.lbl_o = self.text(c, "", 9, GREEN)
+        self.lbl_o = self.text(c, "", 9, pal.GREEN)
         self.ind_show()
         if "ind" not in state(self.cfg)["ok"] and "fs_mode" not in (self.cfg.get("indicator") or {}):
             self.ind_best()                 # 모양을 한 번도 안 바꾼 사람만 추천 모양에서 시작
@@ -848,7 +848,7 @@ class Tutorial:
         a = self.app
         a.on_ind_move()
         on = a.indicator is not None and a.indicator.moving
-        self.b_mv.configure(text="이동 끝" if on else "자리 옮기기", bg="#ffd166" if on else "#2a2f3c", fg="#15171c" if on else "#eceef2")
+        self.b_mv.configure(text="이동 끝" if on else "자리 옮기기", bg=pal.OKC if on else pal.BTN, fg=pal.INK if on else pal.FG)
 
     def obs_copy(self):
         a = self.app
@@ -861,7 +861,7 @@ class Tutorial:
     def leave_to(self, tab):
         a = self.app
         self.close()
-        a.nb.select(a._tabs[a.TAB_NAMES.index(tab)])
+        a.go_page(tab)
 
     def n_ind(self):
         a = self.app
@@ -879,7 +879,7 @@ class Tutorial:
         x.pack(side="left")
         self.z_big = a._lbl(x, "", 26, True, anchor="w")
         self.z_big.pack(anchor="w")
-        self.z_sub = a._lbl(x, "", 9, fg="#8b919f", anchor="w")
+        self.z_sub = a._lbl(x, "", 9, fg=pal.DIM, anchor="w")
         self.z_sub.pack(anchor="w")
         self.z_btn = a._btn(h, "시작하기", self.z_click, primary=True)
         self.z_btn.configure(font=("Malgun Gothic", 11, "bold"), padx=16, pady=6)
@@ -920,7 +920,7 @@ class Tutorial:
         z = self.zs = self.ses.zero_run_state() if on else {}
         half = z.get("half")
         ok = bool(z.get("done") and z.get("inside"))
-        a._cfg(self.z_big, text="영점 %+.1f" % cur, fg=GREEN if fin or ok else "#eceef2")
+        a._cfg(self.z_big, text="영점 %+.1f" % cur, fg=pal.GREEN if fin or ok else pal.FG)
         if not on:
             a._cfg(self.z_sub, text=self.ses.zero_status())
             a._cfg(self.z_btn, text="다시 맞추기" if fin else "시작하기")
@@ -955,8 +955,8 @@ class Tutorial:
         if (W, p) != getattr(self, "_zp", None) or not self.z_cv.find_all():
             self._zp = (W, p)
             self.z_cv.delete("all")
-            self.z_cv.create_rectangle(0, 2, W, 10, fill="#262a35", outline="")
-            self.z_cv.create_rectangle(0, 2, W * p, 10, fill=GREEN if p >= 1 else "#ffd166", outline="")
+            self.z_cv.create_rectangle(0, 2, W, 10, fill=pal.TRACK, outline="")
+            self.z_cv.create_rectangle(0, 2, W * p, 10, fill=pal.GREEN if p >= 1 else pal.OKC, outline="")
 
     # ------------------------------------------------------------ 8 내 판정 타이밍
     def p_mine(self, b):
@@ -985,11 +985,11 @@ class Tutorial:
         zero = zero_good(self.ses)
         self.m_v = None
         if not o.get("n") or "best_setting" not in o:
-            a._cfg(self.m_big, text="아직 기록이 없어요", fg="#8b919f")
+            a._cfg(self.m_big, text="아직 기록이 없어요", fg=pal.DIM)
             t = "곡을 결과 화면까지 치면 추천이 나와요."
         else:
             v, d = int(o["best_setting"]), int(o["best_setting"]) - js
-            a._cfg(self.m_big, text="추천 판정 타이밍 %+d" % v, fg=GREEN if d == 0 else "#ffd166")
+            a._cfg(self.m_big, text="추천 판정 타이밍 %+d" % v, fg=pal.GREEN if d == 0 else pal.OKC)
             songs = len(self.ses.results)
             if d == 0:
                 t = "지금 값이 나에게 딱 맞아요. 이대로 넘어가면 돼요."
@@ -1042,7 +1042,7 @@ class Tutorial:
                             ("그래프를 추천 보기로", self.d_gr, "곡 흐름 · 패턴 · 밀도를 한 화면에서"),
                             ("자세히 보기", self.d_det, "출력 타이밍 · FAST/SLOW 범위 · 버튼별 영점까지 만지고 싶은 분")):
             a._ck(c, txt, v, lambda: None).pack(anchor="w", pady=(4, 0))
-            self.text(c, "      " + sub, 9, "#8b919f")
+            self.text(c, "      " + sub, 9, pal.DIM)
         c = self.card("이제 이렇게 써요")
         self.text(c, "• 곡이 끝나면 [판정선] 탭에 이번 곡 결과와 추천이 나와요")
         self.text(c, "• 어디서 밀리는지 궁금하면 [오답노트·기록] 탭")

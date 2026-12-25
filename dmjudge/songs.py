@@ -59,6 +59,11 @@ def _score(q, n):
     return r
 
 
+def _full(s):
+    """괄호 안까지 남긴 글자 (norm은 괄호 안을 뺌)"""
+    return re.sub(r"[\W_]+", "", str(s or "").casefold())
+
+
 def match(title, composer=None, button=None, diff=None, top=3):
     """OCR 글자 → [(곡 dict, 점수)] 점수 높은 순.
     작곡가를 읽었으면 제목 점수에 조금 더해 주고(같은 제목 다른 곡 구분), 버튼·난이도 패턴이 없는 곡은 뺀다."""
@@ -72,8 +77,15 @@ def match(title, composer=None, button=None, diff=None, top=3):
                 continue
         res.append((s, _score(q, s["n"])))
     res.sort(key=lambda x: -x[1])
+    # 괄호를 빼면 같은 제목이 둘 이상일 때(Aria / Aria (feat. DIEIN)): 괄호까지 읽었고 그대로 같은 곡이 하나뿐이면 그 곡.
+    # 괄호를 안 읽었으면 못 읽은 것일 수 있으므로 정하지 않음
+    fq = _full(title)
+    if len(res) > 1 and fq != _full(q) and res[0][1] - res[1][1] < 0.06:
+        ex = [r for r in res if res[0][1] - r[1] < 0.06 and _full(r[0]["name"]) == fq]
+        if len(ex) == 1:
+            res = [(ex[0][0], ex[0][1] + 0.06)] + [r for r in res if r[0] is not ex[0][0]]
     # 작곡가는 OCR이 자주 틀리므로(회색 작은 글씨), 제목 점수가 거의 같은 후보끼리 순서를 정할 때만 쓴다
-    if qc and len(res) > 1:
+    if qc and len(res) > 1 and res[0][1] - res[1][1] < 0.06:
         near = [r for r in res if res[0][1] - r[1] < 0.06]
         if len(near) > 1:
             cs = sorted(((s, sc, _score(qc, s["nc"])) for s, sc in near), key=lambda x: -x[2])
@@ -125,4 +137,4 @@ def pattern_info(song, button, diff):
 
 def safe_filename(title):
     """파일 이름에 못 쓰는 글자만 바꾼다"""
-    return re.sub(r'[\\/:*?"<>|]', "_", title).strip() or "곡"
+    return re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|]', "_", title).strip().rstrip(".") or "곡"

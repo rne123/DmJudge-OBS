@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .tracker import NoteTracker, _line, _NID
+from .tracker import NoteTracker, _line, _NID, med
 
 
 class _Tr:
@@ -30,6 +30,12 @@ class Second:
         self.tr, self.hist, self.prev, self.lost = [], [], None, 0
         self.seen = None                                  # 마지막으로 노트를 보고 확인한 (시각, 스크롤)
         self.last = {}                                    # 채널 → 마지막 도달 시각
+        self.jumps = []                                   # 밀린 화면을 따라잡은 시각 (기록용)
+        self.vr = 0.0                                     # 천천히 따라가는 빠르기 — _front용
+        self.un = []                                      # 스크롤을 아직 믿을 수 없는 동안 본 화면들 (시각, 덩어리) — _relock용
+        self.live = 0                                     # 바로 앞 화면에서 본 노트 중 이번 화면에도 보여야 할 수
+        self.gone = None                                  # 보이던 노트가 한 화면 만에 모두 사라진 시각 (아직 확인 중)
+        self.wipes = []                                   # 확인된 것: 빠른 재시작이면 판정선은 그대로인 채 노트만 모두 사라짐
 
     def _boot(self, obs, t):
         """속도를 모를 때: 앞 화면과 같은 자리 덩어리들이 함께 움직인 거리"""
@@ -41,6 +47,37 @@ class Second:
             best = max(ds, key=lambda d: sum(abs(d - x) < 0.06 * d for x in ds))
             near = [x for x in ds if abs(x - best) < 0.06 * best]
             self.v = float(np.median(near))
+
+    def _relock(self, obs, t):
+        """스크롤을 믿을 근거가 없을 때(최근 0.15초 안에 6번 넘게 이어 본 노트가 하나도 없음)만: 최근 화면들에서 한 덩어리가 곧은 선으로 내려온 자취를 찾아
+        속도를 다시 잡고, 그 노트를 처음 본 때부터 센 것으로 등록. 예전에는 '덩어리가 있는데 8장 연속 못 이음'만 다시 잡아서, 곡 시작 전
+        그림에서 배운 틀린 속도 0.30이 화면에 하나뿐인 첫 노트가 다 지나갈 때까지 남았음 (So Happy 8B 첫 노트 2개)"""
+        if any(k.n >= 6 and t - k.last_t <= 150.0 for k in self.tr):
+            if self.un:
+                self.un = []
+            return None
+        cur = [o for o in obs if not o[4]]
+        if not cur:
+            return None
+        self.un = [u for u in self.un if t - u[0] <= 150.0][-9:] + [(t, cur)]
+        if len(self.un) < 5:
+            return None
+        best = None
+        for o in cur:
+            for t0, ob0 in self.un[:-4]:
+                for o0 in ob0:
+                    if o0[0] != o[0] or o[1] - o0[1] < 24.0:
+                        continue
+                    v = (o[1] - o0[1]) / (t - t0)
+                    fr = [u for u in self.un if u[0] >= t0]
+                    q = [min((abs(x[1] - (o[1] - v * (t - u[0]))) for x in u[1] if x[0] == o[0]), default=1e9) for u in fr]
+                    n = sum(e <= max(4.0, 4.0 * v) for e in q)       # 화면 시각이 4ms 흔들리는 만큼
+                    if n >= 5 and n >= 0.8 * len(q) and (best is None or n > best[0]):
+                        best = (n, v, o)
+        if best is None or (self.v and abs(self.v - best[1]) < 0.15 * best[1]):
+            return None
+        self.v = self.vr = best[1]
+        return best[2]
 
     def step(self, blobs, t, head, long_thr, band, v0):
         """head: 채널 → 롱노트 머리 두께"""
@@ -69,6 +106,10 @@ class Second:
                 self.lost, self.seen = 0, None
         old = self.prev[1] if self.prev else []
         self.prev = (t, obs)
+        relock = self._relock(obs, t)
+        if relock:                                        # 틀린 속도로 등록한 것은 버리고, 가림선을 지난 노트만 둠
+            self.tr = [k for k in self.tr if k.p + self.G > g["occl_y"]]
+            self.lost, self.seen, self.hist = 0, None, []
         v = self.v
         if v is None:
             self.t = t
@@ -80,8 +121,16 @@ class Second:
         # 화면은 뒤로 가지 않으므로 마지막으로 확인한 자리보다 앞이기만 하면 됨. 못 본 시간이 길수록 앞쪽도 넓게
         ts, gs = self.seen or (self.t, G0)
         lo, hi = gs - pred - 3.0, 1.2 * v * dt + 8.0 + 0.25 * v * (self.t - ts)
-        cand = [(y - k.p - pred, i, k) for i, (ch, y, *_) in enumerate(obs) for k in by.get(ch, ())
-                if lo <= y - k.p - pred <= hi]
+        allc = [(y - k.p - pred, i, k) for i, (ch, y, *_) in enumerate(obs) for k in by.get(ch, ()) if y - k.p - pred >= lo]
+        cand = [c for c in allc if c[0] <= hi]
+        jump = False
+        if not cand and allc:
+            # 게임 화면이 잠깐 느려졌다가 밀린 만큼 한꺼번에 따라잡음: 앞쪽 한계를 넘어 아무것도 못 이으면, 새 노트로 또 등록되어 같은 노트가
+            # 60ms 늦게 도달하거나 사라졌음 (INTO THE CHAOS 8B 115.8초). 보여야 할 노트 대부분이 같은 만큼 내려온 경우에만 넓게 봄
+            # 따라잡아도 느려지기 전 속도로 계속 왔을 자리보다 앞설 수는 없음 → 그 자리까지만 (같은 레인의 다음 노트로 잘못 잇지 않게)
+            far = min(0.25 * (g["occl_y"] - g["top"]), self._front(t) - pred + 8.0)
+            cand = [c for c in allc if c[0] <= far and c[2].n >= 4]
+            jump = True
         pairs, corr = [], 0.0
         if cand:
             r = np.array([c[0] for c in cand])
@@ -97,7 +146,15 @@ class Second:
                 ub.add(i)
                 uk.add(id(k))
                 pairs.append((d, i, k))
-            corr = float(np.median([p[0] for p in pairs]))
+            corr = med([p[0] for p in pairs])
+            if jump:
+                a0, b0 = (band[0] + g["top"], band[1] + g["top"]) if band else (0, -1)
+                due = sum(1 for k in self.tr if k.n >= 4 and k.last_t >= self.t - 1.0 and not k.ref
+                          and k.p + pred + corr < g["occl_y"] - 6.0 and not a0 - 4 <= k.p + pred + corr <= b0 + k.h + 4)
+                if sum(1 for _, _, k in pairs if not k.ref) < max(1, 0.7 * due):
+                    pairs, corr = [], 0.0
+                else:
+                    self.jumps.append(t)
             # 크게 바로잡을 때는 실제로 내려온 것이 보인 노트로만: 노트가 다 가려진 사이 갑자기 나타난 멈춘 그림에
             # 맞춰 스크롤이 뒤로 가서 도달이 67ms 늦어지던 문제 (5B 영상). 진짜 노트면 다음 화면에서 바로 인정됨
             if abs(corr) > 5.0 and not (self.hist and self.hist[-1][2]):
@@ -110,6 +167,7 @@ class Second:
         self.G = G
         if pairs:
             self.seen = (t, G)
+        self._wipe(t, dt, G, v, pairs)
         used = set()
         for d, i, k in pairs:
             ch, y, h, lg, ref, ct = obs[i]
@@ -129,8 +187,24 @@ class Second:
         top, occ = g["top"], g["occl_y"]
         lim = top + 0.6 * (occ - top)
         for i, (ch, y, h, lg, ref, ct) in enumerate(obs):
-            if i not in used and y <= lim:
+            if i in used:
+                continue
+            if not ref and y <= lim:
+                # 바로 앞 화면까지 따라가던 노트인데 몇 px 어긋나 못 이은 것: 같은 레인에서 DUP_MS 안의 둘은 한 노트이므로 새로 만들지 않고 그 노트에 이음.
+                # (동그란 노트는 위에서 들어오는 동안 아래 테두리가 7px쯤 다르게 읽혀 자취가 둘로 갈라지고, 본 횟수도 나뉘어 둘 다 버려졌음.
+                #  Lasting Flare 8B 127.4초 L2)
+                same = [k for k in self.tr if k.ch == ch and self.t <= k.last_t < t and abs(k.p + G - y) < NoteTracker.DUP_MS * v]
+                if same:
+                    k = min(same, key=lambda k: abs(k.p + G - y))
+                    m = min(k.n, 40)
+                    k.p = (k.p * m + (y - G)) / (m + 1)
+                    k.n += 1
+                    k.last_t = t
+                    continue
+            if y <= lim or obs[i] is relock:
                 self.tr.append(_Tr(ch, y - G, h, lg, t, ref))
+                if obs[i] is relock:                      # 이미 여러 화면에서 본 노트
+                    self.tr[-1].n = 4
         out, keep = [], []
         J = g["judge_y"]
         for k in self.tr:
@@ -160,6 +234,37 @@ class Second:
         self.t = t
         return out
 
+    WIPE_MS = 500.0
+
+    def _wipe(self, t, dt, G, v, pairs):
+        """빠른 재시작 알아내기: 한가운데 보이던 노트 2개 이상이 한 화면 만에 모두 사라지고 0.5초 동안 아무 노트도 안 보임.
+        그것만으로 곡을 나누지 않고 시각만 알린다 (곡 끝에 채보가 처음부터 다시 나왔는지와 함께 봄: session.restart_start)"""
+        if pairs:
+            self.gone = None
+            lim = self.g["occl_y"] - 12.0 - 2.5 * v * dt  # 다음 화면이 조금 늦어도 가림선 위에 있을 자리
+            self.live = sum(1 for _, _, k in pairs if k.n >= 4 and not k.ref and k.p + G < lim)
+            return
+        if self.live >= 2 and dt < 60.0:
+            self.gone = t
+        self.live = 0
+        if self.gone is not None and t - self.gone >= self.WIPE_MS:
+            self.wipes.append(self.gone)
+            self.gone = None
+
+    def _front(self, t):
+        """화면이 느려지지 않았다면 지금 와 있을 자리: 최근 0.4초의 빠르기(60ms쯤 떨어진 화면끼리 잰 값의 가운데)로 이은 것 중 가장 앞"""
+        q = [(a, b) for a, b, o in self.hist if o and t - a <= 400.0]
+        sl, j = [], 0
+        for a, b in q:
+            while a - q[j + 1][0] >= 60.0 if j + 1 < len(q) else False:
+                j += 1
+            if a - q[j][0] >= 60.0:
+                sl.append((b - q[j][1]) / (a - q[j][0]))
+        if not q:
+            return self.G + (self.v or 0.0) * (t - self.t)
+        v = med(sl) if len(sl) >= 4 else max(self.vr, self.v or 0.0)      # 긴 쉼 뒤 첫 노트: 쉬기 전 빠르기
+        return max(b + v * (t - a) for a, b in q)
+
     def _fit(self, t, span):
         q = [(a - t, b) for a, b, o in self.hist if o and t - a <= span]
         if len(q) < 4:
@@ -168,7 +273,7 @@ class Second:
         for _ in range(2):                                # 늦게 찍힌 한두 장은 빼고 다시
             k, c = _line(x, y)
             e = np.abs(y - k * x - c)
-            m = e <= max(3.0, 2.5 * float(np.median(e)))
+            m = e <= max(3.0, 2.5 * med(e.tolist()))
             if m.all() or m.sum() < 4:
                 break
             x, y = x[m], y[m]
@@ -180,6 +285,7 @@ class Second:
             f = self._fit(t, 90.0)
             if f:
                 self.v = f[1]
+                self.vr = self.vr + 0.05 * (f[1] - self.vr) if self.vr else f[1]
         elif len(self.hist) > 1 and self.hist[-2][2]:     # 막 끊김: 조금 더 긴 직선으로
             f = self._fit(self.hist[-2][0], 250.0)
             if f:

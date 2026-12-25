@@ -2,20 +2,18 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import config as C
+from . import look
 from .analysis import signed
 from .keys_win import key_name
+from .look import FONT, Btn, pal
 from .result_ocr import summary as _rsum
 
-FONT = "Malgun Gothic"
-BG, FG, DIM = "#12141a", "#eceef2", "#8b919f"
-CARD, LINE, FIELD, FOOT = "#1b1e27", "#282d39", "#12151c", "#0e1015"     # 칸 바탕, 칸 테두리, 입력 칸, 맨 아래 줄
-BTN, BTN_ON = "#2a2f3c", "#3a4152"
-EARLY, LATE, OKC = "#38b6ff", "#ff5a5a", "#ffd166"
 
 
 def cv_w(cv):
@@ -65,14 +63,8 @@ class WrapFrame(tk.Frame):
     def __init__(self, parent, **kw):
         super().__init__(parent, **kw)
         self.items = []
-        self.hidden = set()          # 간단히 보기에서 숨기는 위젯 (자리도 안 차지)
         self._lastw = 0
         self.bind("<Configure>", self._relayout)
-
-    def set_hidden(self, ws):
-        self.hidden = set(ws)
-        self._lastw = 0
-        self._relayout()
 
     def add(self, w, padl=0, padr=4):
         self.items.append((w, padl, padr))
@@ -98,16 +90,21 @@ class WrapFrame(tk.Frame):
         if ev is not None:
             self._lastw = W
         x = y = rowh = 0
+        row = []
+
+        def put():
+            for w, x0, h0 in row:                    # 키가 다른 스위치·버튼을 위아래 가운데로 맞춤
+                w.place(x=x0, y=y + (rowh - h0) // 2)
+            row.clear()
         for w, pl, pr in self.items:
-            if w in self.hidden:
-                w.place_forget()
-                continue
             need = int(w.winfo_reqwidth()) + pl + pr
             if x > 0 and x + need > W:
-                x, y, rowh = 0, y + rowh + 4, 0
-            w.place(x=x + pl, y=y)
+                put()
+                x, y, rowh = 0, y + rowh + 6, 0
+            row.append((w, x + pl, int(w.winfo_reqheight())))
             x += need
-            rowh = max(rowh, int(w.winfo_reqheight()) + 2)
+            rowh = max(rowh, int(w.winfo_reqheight()))
+        put()
         h = max(1, y + rowh)
         try:
             cur = int(self.cget("height") or 0)
@@ -123,7 +120,7 @@ class ScrollBox:
     def __init__(self, parent):
         bg = parent["bg"]
         self.cv = tk.Canvas(parent, bg=bg, highlightthickness=0)
-        self.bar = tk.Scrollbar(parent, command=self.cv.yview, width=10)
+        self.bar = ttk.Scrollbar(parent, command=self.cv.yview, style="Dm.Vertical.TScrollbar")
         self.cv.pack(side="left", fill="both", expand=True)
         self.body = tk.Frame(self.cv, bg=bg)
         self.win = self.cv.create_window(0, 0, window=self.body, anchor="nw")
@@ -207,7 +204,7 @@ class GraphDraw:
             base = getattr(self, "_cv_base_h", None) or int(cv1["height"])
             self._cv_base_h = base
             h1 = base
-            h2 = base                                      # 밀도도 곡 흐름과 같은 원래 크기
+            h2 = base if i != G_FLOW_PAT else getattr(self, "_cv_den_h", None) or max(80, base * 6 // 10)
             if int(cv1["height"]) != h1:
                 cv1.configure(height=h1)
             if int(cv2["height"]) != h2:
@@ -242,7 +239,9 @@ class GraphDraw:
             return ""
         return t
 
-    BAND_ROW_H = 14
+    BAND_ROW_H = 14              # 자리가 모자랄 때의 줄 높이
+    BAND_ROW_BIG = 30            # 넉넉할 때
+    GL = 54                      # 곡 흐름·패턴 분류·밀도의 왼쪽 여백 (셋이 같아야 시간이 위아래로 맞음)
 
 
     def _pattern_rows(self):
@@ -254,20 +253,22 @@ class GraphDraw:
 
     def _draw_patterns(self, cv, dur, win, title=False, empty_msg=None):
         """곡 흐름 아래 패턴 띠: 패턴마다 한 줄, 그 패턴이 나온 구간을 색 막대로, FAST/SLOW 범위 밖으로 친 노트는 그 줄에 눈금.
-        가로축은 곡 흐름 그래프와 같음(왼쪽 36, 오른쪽 8 여백) → 위 그래프가 튄 곳이 어떤 패턴인지 바로 보임"""
+        가로축은 곡 흐름 그래프와 같음(왼쪽 GL, 오른쪽 8 여백) → 위 그래프가 튄 곳이 어떤 패턴인지 바로 보임"""
         cv.delete("all")
         rows = self._pattern_rows()
         if not rows or not dur:
             if empty_msg:                              # 3개 같이 보기: 자리를 비워 두고 안내
                 if int(cv["height"]) != 34:
                     cv.configure(height=34)
-                cv.create_text(cv_w(cv) // 2, 17, text=empty_msg, fill=DIM, font=(FONT, 8))
+                cv.create_text(cv_w(cv) // 2, 17, text=empty_msg, fill=pal.DIM, font=(FONT, 8))
                 return True
             return False
         W = cv_w(cv)
-        L, R = 36, W - 8
-        h = self.BAND_ROW_H
-        top = 16 if title else 0
+        L, R = self.GL, W - 8
+        top = 20 if title else 0
+        room = getattr(self, "_pat_room", None)         # 그래프 탭이 남겨 준 높이
+        h = self.BAND_ROW_H + 4 if room is None else int((room - top - 6) / len(rows))
+        h = max(self.BAND_ROW_H, min(self.BAND_ROW_BIG, h))
         need = len(rows) * h + 6 + top
         if int(cv["height"]) != need:
             cv.configure(height=need)
@@ -276,23 +277,23 @@ class GraphDraw:
         secs = list(getattr(rows, "secs", None) or [])
         if title:
             cv.create_text(W // 2, 2, text="패턴 분류" + ("  · 노란 점선 = 점수를 많이 잃은 구간" if secs else ""),
-                           fill=FG, font=(FONT, 8, "bold"), anchor="n")
+                           fill=pal.FG, font=(FONT, 9, "bold"), anchor="n")
         for i, r in enumerate(rows):
             y0, y1 = top + 3 + i * h, top + 3 + i * h + h - 2
             ym = (y0 + y1) / 2
-            cv.create_text(L - 4, ym, text=r["name"], fill=DIM, font=(FONT, 7), anchor="e")
-            cv.create_line(L, y1 + 1, R, y1 + 1, fill="#1b1f27")
+            cv.create_text(L - 4, ym, text=r["name"], fill=pal.FG, font=(FONT, 9 if h >= 17 else 8), anchor="e")
+            cv.create_line(L, y1 + 1, R, y1 + 1, fill=pal.GRID)
             for a, b in r["spans"]:
                 xa, xb = X(a), X(b)
                 cv.create_rectangle(xa, y0 + 1, max(xb, xa + 2), y1, fill=r["color"], outline="")
         yb = top + 3 + len(rows) * h
         for a, b in secs:                              # 점수를 많이 잃은 구간 (자세한 건 오답노트에서)
-            cv.create_rectangle(X(a) - 2, top + 2, max(X(b), X(a)) + 2, yb, outline=OKC, dash=(3, 2))
+            cv.create_rectangle(X(a) - 2, top + 2, max(X(b), X(a)) + 2, yb, outline=pal.OKC, dash=(3, 2))
         return True
 
     def _title(self, cv, text):
         """캔버스 위쪽에 제목·요약 (폭에 맞춰 최대 2줄)"""
-        cv.create_text(cv_w(cv) // 2, 2, text=text, fill=FG, font=(FONT, 8, "bold"), width=cv_w(cv) - 12,
+        cv.create_text(cv_w(cv) // 2, 2, text=text, fill=pal.FG, font=(FONT, 8, "bold"), width=cv_w(cv) - 12,
                        anchor="n", justify="center")
 
     """그래프 그리기 (메인 창과 '기록 불러오기' 창이 같이 씀). self.ses에 flow_points/density/song_end/song_window 필요"""
@@ -327,16 +328,16 @@ class GraphDraw:
         far = float(np.percentile(np.abs(es), 99.5)) if len(es) else 0.0
         Rg = max(float(win) * 2.4, min(FLOW_MAX_MS, far * 1.1))
         Rg = float(np.ceil(Rg / 10.0) * 10.0)
-        L, R, T, B = 36, W - 8, self._tpad(), H - 16
+        L, R, T, B = self.GL, W - 8, self._tpad(), H - 16
         def X(t): return L + t / dur * (R - L)
         def Y(v): return T + (Rg + max(-Rg, min(Rg, v))) / (2 * Rg) * (B - T)   # 빠름 위, 느림 아래
         y0 = Y(0)
-        cv.create_rectangle(L, Y(win), R, Y(-win), fill="#171b22", outline="")   # FAST/SLOW 안쪽
+        cv.create_rectangle(L, Y(win), R, Y(-win), fill=pal.IN, outline="")   # FAST/SLOW 안쪽
         for v in (-Rg, -win, win, Rg):
-            cv.create_line(L, Y(v), R, Y(v), fill="#3a4050" if abs(v) == win else "#20242d",
+            cv.create_line(L, Y(v), R, Y(v), fill=pal.MID if abs(v) == win else pal.GRID,
                            dash=(3, 3) if abs(v) == win else ())
-            cv.create_text(L - 4, Y(v), text=signed(v, 0), fill=DIM, font=(FONT, 7), anchor="e")
-        cv.create_text(L - 4, y0, text="0", fill=DIM, font=(FONT, 7), anchor="e")
+            cv.create_text(L - 4, Y(v), text=signed(v, 0), fill=pal.DIM, font=(FONT, 7), anchor="e")
+        cv.create_text(L - 4, y0, text="0", fill=pal.DIM, font=(FONT, 7), anchor="e")
         nb = int(max(20, min(120, (R - L) // 5)))               # 시간 구간 수
         edges = np.linspace(0, dur, nb + 1)
         cen = (edges[:-1] + edges[1:]) / 2.0
@@ -351,12 +352,12 @@ class GraphDraw:
             return out
         inr = np.abs(es) <= win
         slow_in, fast_in = side_mean((es > 0) & inr), side_mean((es < 0) & inr)    # 색칠 = 범위 안 노트끼리 평균
-        for m, col in ((slow_in, "#7a2a2a"), (fast_in, "#1f4a6e")):
+        for m, col in ((slow_in, pal.SLOW_A), (fast_in, pal.FAST_A)):
             for i in range(nb):
                 if not np.isnan(m[i]):
                     cv.create_rectangle(X(edges[i]), min(y0, Y(m[i])), X(edges[i + 1]) + 0.5, max(y0, Y(m[i])),
                                         fill=col, outline="")
-        cv.create_line(L, y0, R, y0, fill="#ffffff")
+        cv.create_line(L, y0, R, y0, fill=pal.FG)
         # 선 = 색칠(범위 안 평균)을 따라가다가 튄 노트가 있는 곳에서 그 노트 높이까지 언덕처럼 솟음 (아래쪽도 똑같이)
         gx = np.linspace(0, dur, int(max(100, R - L)))
         sig = max(0.6, dur * 0.012)                              # 언덕 폭 (초)
@@ -383,22 +384,22 @@ class GraphDraw:
             pts_ = []
             for x_, v in zip(gx, line):
                 pts_ += [X(x_), Y(v)]
-            cv.create_line(*pts_, fill=OKC, width=2, smooth=True)
+            cv.create_line(*pts_, fill=pal.OKC, width=2, smooth=True)
         # 범위 밖 노트는 점으로 하나하나 찍지 않고 노란 선(언덕)에 반영됨. 세로축 밖으로 간 것만 끝에 작은 삼각형
         out_s = int((es > win).sum())
         out_f = int((es < -win).sum())
         for t, e in zip(ts, es):
             if abs(e) <= Rg:
                 continue
-            col = LATE if e > 0 else EARLY
+            col = pal.LATE if e > 0 else pal.EARLY
             x = X(t)
             y = B if e > 0 else T
             d = -5 if e > 0 else 5
             cv.create_polygon(x - 3, y + d, x + 3, y + d, x, y, fill=col, outline="")
-        cv.create_text(L + 4, T + 7, text="빠름", fill=EARLY, font=(FONT, 8, "bold"), anchor="w")
-        cv.create_text(L + 4, B - 7, text="느림", fill=LATE, font=(FONT, 8, "bold"), anchor="w")
+        cv.create_text(L + 4, T + 7, text="빠름", fill=pal.EARLY, font=(FONT, 8, "bold"), anchor="w")
+        cv.create_text(L + 4, B - 7, text="느림", fill=pal.LATE, font=(FONT, 8, "bold"), anchor="w")
         for i in range(0, int(dur) + 1, 30 if dur > 90 else 15):
-            cv.create_text(X(i), H - 8, text="%d:%02d" % (i // 60, i % 60), fill=DIM, font=(FONT, 7))
+            cv.create_text(X(i), H - 8, text="%d:%02d" % (i // 60, i % 60), fill=pal.DIM, font=(FONT, 7))
         sl, fa = es[es > 0], es[es < 0]
         def avg(a): return signed(a.mean()) if len(a) else "-"
         def far(a, f): return signed(f(a), 0) if len(a) else "-"
@@ -415,7 +416,7 @@ class GraphDraw:
         if d is None:
             return "곡을 치면 초당 노트 수가 보여요"
         import numpy as np
-        L, R, T, B = 36, W - 8, self._tpad(), H - 16          # 왼쪽 여백 = 곡 흐름과 같게
+        L, R, T, B = self.GL, W - 8, self._tpad(), H - 16          # 왼쪽 여백 = 곡 흐름과 같게
         mx = max(4.0, float(d.max()))
         top = float(np.ceil(mx / 5.0) * 5)
         n = len(d)
@@ -423,18 +424,18 @@ class GraphDraw:
         def X(i): return L + min(i, span) / span * (R - L)
         def Y(v): return B - v / top * (B - T)
         for v in np.linspace(0, top, 3):
-            cv.create_line(L, Y(v), R, Y(v), fill="#262a35")
-            cv.create_text(L - 4, Y(v), text="%d" % v, fill=DIM, font=(FONT, 7), anchor="e")
+            cv.create_line(L, Y(v), R, Y(v), fill=pal.BTN)
+            cv.create_text(L - 4, Y(v), text="%d" % v, fill=pal.DIM, font=(FONT, 7), anchor="e")
         avg = float(d[d > 0].mean()) if (d > 0).any() else 0.0
         for i, v in enumerate(d):
             if v <= 0:
                 continue
-            col = LATE if v >= 0.8 * mx else OKC if v >= avg else "#4a6fa5"
+            col = pal.LATE if v >= 0.8 * mx else pal.OKC if v >= avg else pal.BAR
             cv.create_rectangle(X(i) + 0.5, Y(v), X(i + 1) - 0.5, B, fill=col, outline="")
-        cv.create_line(L, Y(avg), R, Y(avg), fill="#ffffff", dash=(3, 3))
+        cv.create_line(L, Y(avg), R, Y(avg), fill=pal.FG, dash=(3, 3))
         dur = span
         for i in range(0, int(dur) + 1, 30 if dur > 90 else 15):
-            cv.create_text(X(i), H - 8, text="%d:%02d" % (i // 60, i % 60), fill=DIM, font=(FONT, 7))
+            cv.create_text(X(i), H - 8, text="%d:%02d" % (i // 60, i % 60), fill=pal.DIM, font=(FONT, 7))
         pk = int(np.argmax(d))
         return "%s · 평균 %.1f · 최고 %.0f 노트/초 (%d:%02d)" % (self._song_label(dur), avg, mx, pk // 60, pk % 60)
 
@@ -464,10 +465,10 @@ class GraphDraw:
         far = max([k + 1 for k in range(nlv) if fast[k] or slow[k]] + [3])
         rows = []
         for k in range(far - 1, -1, -1):
-            rows.append(("FAST " + self.GRADE_NAMES[k], fast[k], EARLY))
-        rows.append(("100%% (±%.2f)" % win, center, OKC))
+            rows.append(("FAST " + self.GRADE_NAMES[k], fast[k], pal.EARLY))
+        rows.append(("100%% (±%.2f)" % win, center, pal.OKC))
         for k in range(far):
-            rows.append(("SLOW " + self.GRADE_NAMES[k], slow[k], LATE))
+            rows.append(("SLOW " + self.GRADE_NAMES[k], slow[k], pal.LATE))
         total = max(1, len(es))
         L, R, T, B = 92, W - 70, self._tpad(), H - 4
         rh = (B - T) / len(rows)
@@ -476,13 +477,13 @@ class GraphDraw:
         for i, (name, n, col) in enumerate(rows):
             y = T + (i + 0.5) * rh
             th = max(2.0, min(12.0, rh * 0.7))
-            cv.create_text(L - 6, y, text=name, fill=col if n else DIM, font=(FONT, 7, "bold" if col == OKC else ""),
+            cv.create_text(L - 6, y, text=name, fill=col if n else pal.DIM, font=(FONT, 7, "bold" if col == pal.OKC else ""),
                            anchor="e")
             if n:
                 cv.create_rectangle(L, y - th / 2, L + max(2.0, bw(n)), y + th / 2, fill=col, outline="")
             cv.create_text(L + max(2.0, bw(n)) + 4, y, text="%d (%.1f%%)" % (n, 100.0 * n / total) if n else "0",
-                           fill=FG if n else DIM, font=(FONT, 7), anchor="w")
-        cv.create_line(L, T, L, B, fill="#3a4050")
+                           fill=pal.FG if n else pal.DIM, font=(FONT, 7), anchor="w")
+        cv.create_line(L, T, L, B, fill=pal.MID)
         return "%s · 예상 %.2f%% (%s점) · FAST %d · 100%% %d · SLOW %d · 한 단계 %.2fms, 막대 길이는 제곱근 눈금" % (
             self._song_label(dur), sc["rate"], format(sc["score"], ","), sum(fast), center, sum(slow), step)
 
@@ -495,7 +496,7 @@ class GraphDraw:
         if hist is not None:
             lo, hi = float(hist[0][0]), float(hist[0][-1])      # 50% 미만이 나온 곡은 그 오차까지 넓어짐
         def X(v): return 10 + (v - lo) / (hi - lo) * (W - 20)
-        cv.create_rectangle(X(-win), 0, X(win), H - 16, fill="#1a2a1f", outline="")
+        cv.create_rectangle(X(-win), 0, X(win), H - 16, fill=pal.IN, outline="")
         w100 = self._win100(win)
         if hi > 100:
             # 넓어진 경우: 게임 50% 경계(100% 범위의 3배)를 점선으로
@@ -508,9 +509,9 @@ class GraphDraw:
             for i, c in enumerate(h):
                 a, b = edges[i], edges[i + 1]
                 y = (H - 18) * (1 - c / mx)
-                col = EARLY if b <= 0 else LATE if a >= 0 else "#cccccc"
+                col = pal.EARLY if b <= 0 else pal.LATE if a >= 0 else pal.FG
                 if abs(a) >= win or abs(b) > win:
-                    col = "#555b66"
+                    col = pal.OFF
                 if c and hi > 100 and (b <= -3 * w100 or a >= 3 * w100):
                     # 50% 미만 판정: 몇 개뿐이라 막대가 안 보이므로 최소 높이 + 개수
                     y = min(y, H - 26)
@@ -518,13 +519,13 @@ class GraphDraw:
                     cv.create_text((X(a) + X(b)) / 2, y - 6, text=str(int(c)), fill="#d08a3a", font=(FONT, 7))
                     continue
                 cv.create_rectangle(X(a) + 1, y + 2, X(b) - 1, H - 16, fill=col, outline="")
-        for v, col in ((0, "#ffffff"), (-win, "#5fd37a"), (win, "#5fd37a")):
+        for v, col in ((0, pal.FG), (-win, pal.GREEN), (win, pal.GREEN)):
             cv.create_line(X(v), 0, X(v), H - 16, fill=col)
         tk_step = 50 if hi <= 150 else 100
         for v in range(-int(hi) // tk_step * tk_step, int(hi) + 1, tk_step):
-            cv.create_text(X(v), H - 8, text=signed(v, 0) if v else "0", fill=DIM, font=(FONT, 8))
-        cv.create_text(14, 8, text="빠름", fill=EARLY, font=(FONT, 8), anchor="w")
-        cv.create_text(W - 14, 8, text="느림", fill=LATE, font=(FONT, 8), anchor="e")
+            cv.create_text(X(v), H - 8, text=signed(v, 0) if v else "0", fill=pal.DIM, font=(FONT, 8))
+        cv.create_text(14, 8, text="빠름", fill=pal.EARLY, font=(FONT, 8), anchor="w")
+        cv.create_text(W - 14, 8, text="느림", fill=pal.LATE, font=(FONT, 8), anchor="e")
         return ""
 
 
@@ -545,7 +546,10 @@ class App(GraphDraw):
         self.status = {"fps": 0.0, "speed": 0.0, "proc": 0.0, "skip": 0.0,
                        "keys": "대기", "msg": ""}
         root.title("디맥 판정 분석기" + (" (개인용)" if is_personal() else " (OBS판)" if self.obs_edition else ""))
-        root.configure(bg=BG)
+        look.use(cfg["ui"].get("theme"))
+        look.notes(cfg["ui"].get("note_colors"))
+        look.icon(root)
+        look.window(root)
         # OBS판은 기본이 보통 창(게임 위에 강제로 올리지 않음). [설정]의 '분석기 창 항상 위'로 켤 수 있음
         root.attributes("-topmost", bool(cfg["ui"].get("topmost", not self.obs_edition)))
         try:
@@ -560,7 +564,7 @@ class App(GraphDraw):
             m = _re.match(r"(\d+)x(\d+)([+-]-?\d+)?([+-]-?\d+)?", geo)
             sw, sh = int(root.winfo_screenwidth()), int(root.winfo_screenheight())
             w, h = int(m.group(1)), int(m.group(2))
-            w, h = min(w, max(560, sw - 20)), min(h, max(500, sh - 90))    # 작업 표시줄·제목 표시줄 몫
+            w, h = min(max(w, 660), max(560, sw - 20)), min(h, max(500, sh - 90))    # 작업 표시줄·제목 표시줄 몫
             x = int(m.group(3).lstrip("+")) if m.group(3) else None
             y = int(m.group(4).lstrip("+")) if m.group(4) else None
             if x is not None and y is not None:
@@ -572,200 +576,224 @@ class App(GraphDraw):
             root.geometry(geo)
         except Exception:
             root.geometry("680x880")
-        root.minsize(560, 520)
-        st = ttk.Style()
+        root.minsize(640, 520)
         try:
-            st.theme_use("clam")
+            ttk.Style().theme_use("clam")
         except Exception:
             pass
-        st.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=FG, font=(FONT, 9), rowheight=22,
-                     borderwidth=0, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
-        st.configure("Treeview.Heading", background=BTN, foreground=FG, font=(FONT, 9, "bold"), relief="flat",
-                     bordercolor=LINE, lightcolor=BTN, darkcolor=BTN)
-        st.map("Treeview", background=[("selected", BTN_ON)], foreground=[("selected", FG)])
-        st.map("Treeview.Heading", background=[("active", BTN_ON)])
-        st.configure("TCombobox", fieldbackground=FIELD, background=BTN, foreground=FG, arrowcolor=FG, bordercolor=LINE,
-                     lightcolor=FIELD, darkcolor=FIELD, padding=3)
-        st.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", FG)],
-               selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", FG)],
-               background=[("active", BTN_ON)])
-        for k, v in (("background", CARD), ("foreground", FG), ("selectBackground", BTN_ON), ("selectForeground", FG),
-                     ("font", "{%s} 9" % FONT)):
-            root.option_add("*TCombobox*Listbox." + k, v)
-        root.option_add("*TCombobox.justify", "center")            # 칸 안의 숫자·글자는 모두 가운데
-        root.option_add("*TCombobox*Listbox.justify", "center")
-        # 탭: 어두운 바탕에 글자만, 고른 탭만 밝은 칸
-        st.configure("Dm.TNotebook", background=BG, borderwidth=0, tabmargins=(2, 2, 0, 0), bordercolor=BG,
-                     lightcolor=BG, darkcolor=BG)
-        st.layout("Dm.TNotebook.Tab", [("Notebook.tab", {"sticky": "nswe", "children": [
-            ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
-                ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
-        st.configure("Dm.TNotebook.Tab", background=BG, foreground=DIM, font=(FONT, 9, "bold"), padding=(11, 6),
-                     borderwidth=0, bordercolor=BG, lightcolor=BG, darkcolor=BG)
-        st.map("Dm.TNotebook.Tab", background=[("selected", BTN), ("active", CARD)], foreground=[("selected", FG), ("active", FG)],
-               lightcolor=[("selected", BTN)], darkcolor=[("selected", BTN)], bordercolor=[("selected", BTN)],
-               padding=[("selected", (11, 6))], expand=[("selected", (0, 0, 0, 0))])
+        self._style()
         self._build()
         numeric_only(root)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
+    def _style(self):
+        """표·고르는 칸·스크롤 막대의 색 (색 조합을 바꾸면 다시 부름)"""
+        root, st = self.root, ttk.Style()
+        root.configure(bg=pal.BG)
+        st.configure("Treeview", background=pal.CARD, fieldbackground=pal.CARD, foreground=pal.FG, font=(FONT, 9), rowheight=22,
+                     borderwidth=0, bordercolor=pal.LINE, lightcolor=pal.CARD, darkcolor=pal.CARD)
+        st.configure("Treeview.Heading", background=pal.BTN, foreground=pal.FG, font=(FONT, 9, "bold"), relief="flat",
+                     bordercolor=pal.LINE, lightcolor=pal.BTN, darkcolor=pal.BTN)
+        st.map("Treeview", background=[("selected", pal.BTN_ON)], foreground=[("selected", pal.FG)])
+        st.map("Treeview.Heading", background=[("active", pal.BTN_ON)])
+        st.configure("TCombobox", fieldbackground=pal.FIELD, background=pal.FIELD, foreground=pal.FG, arrowcolor=pal.DIM, bordercolor=pal.LINE,
+                     lightcolor=pal.FIELD, darkcolor=pal.FIELD, padding=4)
+        look.scroll_style(st)
+        st.map("TCombobox", fieldbackground=[("readonly", pal.FIELD)], foreground=[("readonly", pal.FG)],
+               selectbackground=[("readonly", pal.FIELD)], selectforeground=[("readonly", pal.FG)],
+               background=[("active", pal.BTN)], arrowcolor=[("active", pal.FG)],
+               bordercolor=[("focus", pal.BTN_ON), ("active", pal.BTN_ON)])
+        for k, v in (("background", pal.CARD), ("foreground", pal.FG), ("selectBackground", pal.BTN_ON), ("selectForeground", pal.FG),
+                     ("font", "{%s} 9" % FONT)):
+            root.option_add("*TCombobox*Listbox." + k, v)
+        root.option_add("*TCombobox.justify", "center")            # 칸 안의 숫자·글자는 모두 가운데
+        root.option_add("*TCombobox*Listbox.justify", "center")
+        # 탭 줄은 숨김: 고르기는 왼쪽 메뉴(look.Rail)가 하고, 여기는 화면을 바꿔 끼우는 일만
+        st.configure("Dm.TNotebook", background=pal.BG, borderwidth=0, tabmargins=0, bordercolor=pal.BG, lightcolor=pal.BG, darkcolor=pal.BG)
+        st.layout("Dm.TNotebook.Tab", [])
+
+    def on_theme(self, name):
+        """[화면 색]: 창 안을 새 색으로 다시 만듦 (설정·기록은 그대로). 따로 떠 있는 창은 다음에 열 때부터"""
+        if name == pal.name:
+            return
+        self.cfg["ui"]["theme"] = name
+        self.ctrl.save_cfg()
+        if self.indicator is not None and self.indicator.moving:
+            self.on_ind_move()
+        at = self._set_box.cv.yview()[0]
+        look.use(name)
+        for w in self.root.winfo_children():
+            if w.winfo_class() != "Toplevel":
+                w.destroy()
+        self._cfg_last, self._bar_lbls = {}, []
+        self._graph_key = self._graph_ref = self._tree_ref = self._tree_win = self._painted_mode = None
+        self._tut_hot = not self.started()
+        self._style()
+        self._build()
+        numeric_only(self.root)
+        look.title_bar(self.root)
+        self.refresh()
+        self.root.update_idletasks()
+        self._set_box.cv.yview_moveto(at)
+
     # ------------------------------------------------------------ 화면 구성
-    def _lbl(self, parent, text="", size=10, bold=False, fg=FG, bg=None, **kw):
-        return tk.Label(parent, text=text, bg=parent["bg"] if bg is None else bg, fg=fg,
+    def _lbl(self, parent, text="", size=10, bold=False, fg=None, bg=None, **kw):
+        kw = dict(dict(bd=0, padx=0, pady=2), **kw)
+        return tk.Label(parent, text=text, bg=parent["bg"] if bg is None else bg, fg=fg or pal.FG,
                         font=(FONT, size, "bold" if bold else "normal"), **kw)
 
-    def _para(self, parent, text="", size=9, bold=False, fg=DIM, **kw):
+    def _para(self, parent, text="", size=9, bold=False, fg=None, **kw):
         """폭에 맞춰 저절로 줄바꿈되는 글"""
-        lb = self._lbl(parent, text, size, bold, fg, anchor="w", justify="left", width=1, **kw)
+        lb = self._lbl(parent, text, size, bold, fg or pal.DIM, anchor="w", justify="left", width=1, **kw)
         lb.bind("<Configure>", lambda e: lb.configure(wraplength=max(60, e.width - 4)))
         return lb
 
     def _btn(self, parent, text, cmd, bold=False, primary=False):
-        # takefocus=0: 스페이스(사이드·트리거 키)를 눌렀을 때 버튼이 눌리지 않게
-        return tk.Button(parent, text=text, command=cmd, bg=OKC if primary else BTN, fg="#15171c" if primary else FG,
-                         activebackground="#ffe09a" if primary else BTN_ON, activeforeground="#15171c" if primary else FG,
-                         relief="flat", bd=0, font=(FONT, 9, "bold" if bold or primary else "normal"),
-                         padx=12 if primary else 10, pady=4, takefocus=0, cursor="hand2")
+        return Btn(parent, text, cmd, bg=pal.OKC if primary else pal.BTN, fg=pal.INK if primary else pal.FG,
+                   font=(FONT, 9, "bold" if bold or primary else "normal"), padx=14 if primary else 12, pady=5)
 
     def _mkbar(self, parent, bg, btn_bg, buttons, bold=False):
         """알림 막대: 왼쪽 글 + 오른쪽 버튼들. 반환 (막대, 글 라벨)"""
-        fr = tk.Frame(parent, bg=bg)
+        fr = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=bg)
+        look.round_card(fr, pal.BG, 7)
         row = tk.Frame(fr, bg=bg)
         row.pack(side="right", anchor="n", padx=6, pady=6)
         for txt, cmd in buttons:
-            tk.Button(row, text=txt, command=cmd, bg=btn_bg, fg=FG, relief="flat", bd=0, takefocus=0,
-                      font=(FONT, 9), padx=9, pady=2, cursor="hand2").pack(side="left", padx=2)
-        lb = self._para(fr, "", 9, bold, FG)
-        lb.pack(side="left", fill="x", expand=True, padx=(10, 6), pady=7)
+            Btn(row, txt, cmd, bg=btn_bg, activebackground=btn_bg, padx=10, pady=3).pack(side="left", padx=2)
+        lb = self._para(fr, "", 9, bold, pal.FG)
+        lb.pack(side="left", fill="x", expand=True, padx=(12, 6), pady=9)
         self._bar_lbls = getattr(self, "_bar_lbls", []) + [(lb, row)]
         return fr, lb
 
     def _card(self, parent, title="", hint="", pad=(5, 5)):
-        """둥근 구역 대신 바탕색이 다른 칸 하나: 제목 + 흐린 설명 + 내용. 반환: 내용 넣을 곳"""
-        fr = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        """둥근 칸 하나: 제목 + 흐린 설명 + 내용. 반환: 내용 넣을 곳"""
+        fr = tk.Frame(parent, bg=pal.CARD, highlightthickness=1, highlightbackground=pal.LINE)
         fr.pack(fill="x", padx=2, pady=pad)
         if title:
-            self._lbl(fr, title, 11, True, anchor="w").pack(fill="x", padx=14, pady=(10, 0))
+            self._lbl(fr, title, 11, True, anchor="w").pack(fill="x", padx=18, pady=(14, 0))
         if hint:
-            self._para(fr, hint).pack(fill="x", padx=14, pady=(2, 0))
-        body = tk.Frame(fr, bg=CARD)
-        body.pack(fill="x", padx=14, pady=(8, 12))
+            self._para(fr, hint).pack(fill="x", padx=18, pady=(3, 0))
+        body = tk.Frame(fr, bg=pal.CARD)
+        body.pack(fill="x", padx=18, pady=(10, 16))
+        look.round_card(fr, parent["bg"])
         body.card = fr
         return body
 
     def _spin(self, parent, var, lo, hi, inc, fmt, cmd, width=6):
         sp = tk.Spinbox(parent, from_=lo, to=hi, increment=inc, format=fmt, width=width, textvariable=var, command=cmd,
-                        font=(FONT, 10), bg=FIELD, fg=FG, buttonbackground=BTN, insertbackground=FG, relief="flat",
-                        highlightthickness=1, highlightbackground=LINE, highlightcolor=OKC, justify="center")
+                        font=(FONT, 10), bg=pal.FIELD, fg=pal.FG, buttonbackground=pal.FIELD, insertbackground=pal.FG, relief="flat",
+                        buttonuprelief="flat", buttondownrelief="flat",
+                        highlightthickness=1, highlightbackground=pal.LINE, highlightcolor=pal.OKC, justify="center")
         sp.bind("<Return>", lambda e: cmd())
         sp.bind("<FocusOut>", lambda e: cmd())
         return sp
 
     def _ck(self, parent, text, var, cmd):
-        return tk.Checkbutton(parent, text=text, variable=var, command=cmd, **self._ckw(parent))
-
-    def _ckw(self, parent):
-        b = parent["bg"]
-        return dict(bg=b, fg=FG, selectcolor=FIELD, activebackground=b, activeforeground=FG, font=(FONT, 9),
-                    takefocus=0, bd=0, highlightthickness=0)
+        return tk.Checkbutton(parent, text=text, variable=var, command=cmd, **look.toggle_kw(parent))
 
     def _row(self, parent, name, sub=""):
         """설정 한 줄: 왼쪽 이름(고정 폭), 오른쪽에 칸들"""
         r = tk.Frame(parent, bg=parent["bg"])
-        r.pack(fill="x", pady=3)
+        r.pack(fill="x", pady=4)
         self._lbl(r, name, 10, width=20, anchor="w").pack(side="left")
         if sub:
-            self._lbl(r, sub, 9, fg=DIM).pack(side="right")
+            self._lbl(r, sub, 9, fg=pal.DIM).pack(side="right")
         return r
 
     def _build(self):
         r = self.root
-        # ---- 맨 아래: 알림 글 + [초기화] [일시정지] (먼저 자리를 잡아 창이 짧아도 항상 보임).
-        # 글 자리는 3줄로 고정 → 알림이 떠도 위 화면이 들썩이지 않음
-        foot = tk.Frame(r, bg=FOOT)
-        foot.pack(side="bottom", fill="x")
-        self._btnbar = tk.Frame(foot, bg=FOOT)
-        self._btnbar.pack(side="right", padx=10, pady=8, anchor="n")
-        self.btn_pause = self._btn(self._btnbar, "일시정지", self.on_pause)
-        self.btn_pause.configure(width=7)
-        self.btn_pause.pack(side="right", padx=(4, 0))
-        self._btn(self._btnbar, "초기화", self.on_reset).pack(side="right")
-        self.lbl_msg = self._para(foot, "", 9, height=3)
-        self.lbl_msg.configure(anchor="nw")
-        self.lbl_msg.pack(side="left", fill="x", expand=True, padx=(12, 6), pady=6)
+        # ---- 왼쪽 메뉴
+        self.TAB_NAMES = ("판정선", "판정·영점", "그래프", "오답노트·기록", "설정")
+        self.rail = look.Rail(r, tuple(zip("\ue81d\ue9e9\ue9d2\ue82d\ue713", self.TAB_NAMES)),
+                              lambda i: self.nb.select(self._tabs[i]))
+        self.rail.pack(side="left", fill="y")
+        # ---- 맨 아래: 알림 글 (있을 때만 보임)
+        self.foot = tk.Frame(r, bg=pal.FOOT)
+        self.foot.pack(side="bottom", fill="x")
+        tk.Frame(self.foot, bg=pal.FOOT, height=1).pack(fill="x")        # 글이 사라지면 높이가 줄어들게
+        self.lbl_msg = self._para(self.foot, "", 9)
 
-        # ---- 맨 위: 버튼 고르기 + 튜토리얼
-        top = tk.Frame(r, bg=BG)
-        top.pack(fill="x", padx=10, pady=(10, 2))
-        seg = tk.Frame(top, bg=CARD, highlightthickness=1, highlightbackground=LINE)
-        seg.pack(side="left")
-        self.mode_btns = {}
-        for val, txt in (("4B", "4B"), ("5B", "5B"), ("6B", "6B"), ("8B", "8B"), ("auto", "자동")):
-            b = tk.Button(seg, text=txt, width=5, command=lambda v=val: self.on_mode(v), relief="flat", bd=0,
-                          font=(FONT, 10, "bold"), takefocus=0, cursor="hand2", pady=3)
-            b.pack(side="left", padx=1, pady=1)
-            self.mode_btns[val] = b
+        # ---- 맨 위: 화면 이름 + 상태 한 줄 (점 색 = 초록 잘 됨 / 노랑 살펴볼 것 / 회색 아직)
+        top = tk.Frame(r, bg=pal.BG)
+        top.pack(fill="x", padx=16, pady=(12, 0))
+        self.lbl_page = self._lbl(top, "", 17, True, anchor="w")
+        self.lbl_page.pack(side="left")
         self.btn_tut = self._btn(top, "튜토리얼 보기", self.on_tutorial, primary=not self.started())
         self.btn_tut.pack(side="right")
-        # 상태 한 줄: 점 색 = 초록(잘 됨) / 노랑(살펴볼 것) / 회색(아직)
-        ln = tk.Frame(r, bg=BG)
-        ln.pack(fill="x", padx=12, pady=(4, 4))
-        self.lbl_dot = self._lbl(ln, "●", 9, fg="#555b66")
+        ln = tk.Frame(r, bg=pal.BG)
+        ln.pack(fill="x", padx=16, pady=(1, 8))
+        self.lbl_dot = self._lbl(ln, "●", 9, fg=pal.OFF)
         self.lbl_dot.pack(side="left")
-        self.lbl_status = self._lbl(ln, "", 9, fg=DIM, anchor="w", width=1)
+        self.lbl_status = self._lbl(ln, "", 9, fg=pal.DIM, anchor="w", width=1)
         self.lbl_status.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        # ---- 버튼 고르기 + [초기화] [일시정지]
+        ln = tk.Frame(r, bg=pal.BG)
+        ln.pack(fill="x", padx=16, pady=(0, 6))
+        seg = tk.Frame(ln, bg=pal.CARD, highlightthickness=1, highlightbackground=pal.LINE)
+        seg.pack(side="left")
+        look.round_card(seg, pal.BG, 8)          # 버튼보다 먼저 (귀퉁이 그림이 버튼을 덮지 않게)
+        self.mode_btns = {}
+        for val, txt in (("4B", "4B"), ("5B", "5B"), ("6B", "6B"), ("8B", "8B"), ("auto", "자동")):
+            b = Btn(seg, txt, lambda v=val: self.on_mode(v), width=3, font=(FONT, 10, "bold"), padx=11, pady=3)
+            b.pack(side="left", padx=3, pady=3)
+            self.mode_btns[val] = b
+        self.btn_pause = self._btn(ln, "일시정지", self.on_pause)
+        self.btn_pause.configure(width=8)
+        self.btn_pause.pack(side="right", padx=(6, 0))
+        self._btn(ln, "초기화", self.on_reset).pack(side="right")
         self._paint_mode()
 
         # ---- 처음 설정이 얼마나 됐는지 (다 되거나 [숨기기]를 누르면 안 보임)
-        self.chk, self.lbl_chk = self._mkbar(r, "#1c2a22", "#2b4336", (("이어서 하기", self.on_chk_go),
+        self.chk, self.lbl_chk = self._mkbar(r, pal.OK_BG, pal.OK_BTN, (("이어서 하기", self.on_chk_go),
                                                                       ("숨기기", self.on_chk_hide)), True)
         self._chk_on = False
 
         # ---- 알림 막대 자리 (키 확인 · 영점 조절 중 · 영점 보정 추천): 어느 탭에서든 보임
-        self._alertbox = tk.Frame(r, bg=BG)
+        self._alertbox = tk.Frame(r, bg=pal.BG)
         self._alertbox.pack(fill="x")
-        tk.Frame(self._alertbox, bg=BG, height=1).pack(fill="x")     # 막대가 다 사라져도 높이가 줄어들게
+        tk.Frame(self._alertbox, bg=pal.BG, height=1).pack(fill="x")     # 막대가 다 사라져도 높이가 줄어들게
         self._sumbox = self._alertbox
         ab = self._alertbox
-        self.kbar, self.lbl_kbar = self._mkbar(ab, "#3a2022", "#5c3336",
+        self.kbar, self.lbl_kbar = self._mkbar(ab, pal.BAD_BG, pal.BAD_BTN,
                                                (("닫기", self.on_kfix_close), ("키 설정 열기", self.on_keys),
                                                 ("이 키로 바꾸기", self.on_kfix)), True)
         self._kfix_btn = self._bar_lbls[-1][1].winfo_children()[-1]      # 무슨 키인지 알 때만 보임
         self._kbar_on = False
-        self.zbar, self.lbl_zbar = self._mkbar(ab, "#17303a", "#28525f",
+        self.zbar, self.lbl_zbar = self._mkbar(ab, pal.INFO_BG, pal.INFO_BTN,
                                                (("보정 적용", self.on_zero_apply), ("그만두기", self.on_zero_run)), True)
         self._zapply_btn, self._zstop_btn = self._bar_lbls[-1][1].winfo_children()
         self._zbar_on = False
-        self.banner, self.lbl_banner = self._mkbar(ab, "#3a3015", "#5d4d1f",
+        self.banner, self.lbl_banner = self._mkbar(ab, pal.WARN_BG, pal.WARN_BTN,
                                                    (("보정 적용", self.on_apply_suggest), ("무시", self.on_dismiss)), True)
-        self.lbl_banner.configure(fg=OKC)
+        self.lbl_banner.configure(fg=pal.WARN)
         self._banner_on = False
 
         # ---- 탭: 기능별로 나눠서 한 번에 하나만 (나만의 판정선은 맨 앞)
         self.nb = ttk.Notebook(r, style="Dm.TNotebook", takefocus=0)
-        self.nb.pack(fill="both", expand=True, padx=8, pady=(4, 6))
-        self.TAB_NAMES = ("판정선", "그래프", "판정·영점", "인디케이터", "오답노트·기록", "설정")
+        self.nb.pack(fill="both", expand=True, padx=(14, 12), pady=(0, 6))
         tabs, bodies = [], []
         for name in self.TAB_NAMES:
-            fr = tk.Frame(self.nb, bg=BG)
+            fr = tk.Frame(self.nb, bg=pal.BG)
             self.nb.add(fr, text=name)
             tabs.append(fr)
-            bodies.append(fr if name == "그래프" else ScrollBox(fr).body)     # 창이 짧으면 휠로 내려 볼 수 있게
-        t_line, t_graph, t_judge, t_ind, t_rec, t_set = bodies
+            bodies.append(fr if name in ("그래프", "설정") else ScrollBox(fr).body)      # 창이 짧으면 휠로 내려 볼 수 있게
+        t_line, t_judge, t_graph, t_rec, t_set = bodies
+        self._vars()
         self._build_line(t_line)
         self._build_graph(t_graph)
         self._build_judge(t_judge)
-        self._build_ind(t_ind)
         self._build_rec(t_rec)
         self._build_set(t_set)
 
         # 마지막에 보던 탭으로 열기 (영역 보정 전이면 [판정선]: 시작하는 곳 안내가 거기 있음)
         try:
             tn = self.cfg["ui"].get("tab_name")
-            if tn in self.TAB_NAMES:
-                ti = self.TAB_NAMES.index(tn)
-            else:                                   # 예전 설정: 판정선 탭이 없던 때의 번호 → 한 칸 뒤
-                ti = int(self.cfg["ui"].get("tab", 0)) + 1 if "tab" in self.cfg["ui"] else 0
+            if tn is None and "tab" in self.cfg["ui"]:      # 예전 설정: 이름 없이 번호만 있던 때의 탭 순서
+                tn = ("그래프", "판정·영점", "인디케이터", "오답노트·기록", "설정")[int(self.cfg["ui"]["tab"])]
+            if tn in self.SET_PAGES:                        # 예전에 따로 있던 탭 → [설정] 안
+                self._show_set(tn)
+                tn = "설정"
+            ti = self.TAB_NAMES.index(tn) if tn in self.TAB_NAMES else 0
             if not self.cfg.get("geometry"):
                 ti = 0
             if 0 <= ti < len(tabs):
@@ -774,9 +802,50 @@ class App(GraphDraw):
             pass
         self._tabs = tabs
         self.nb.bind("<<NotebookTabChanged>>", lambda e: self.on_tab())
+        self._show_page(tabs.index(self.root.nametowidget(self.nb.select())))
         self.apply_detail()
 
-    # ===== 탭 0: 나만의 판정선 · 이번 곡 · 추천 (제일 자주 보는 숫자만 크게)
+    MS_LABELS = {"off": "표기 안 함", "all": "모든 노트 (FAST/SLOW 범위 밖은 색으로)",
+                 "up": "모든 노트 (한 단계 위 판정 밖은 색으로)",
+                 "fs": "FAST/SLOW 범위를 벗어났을 때만", "win": "100% 범위를 벗어났을 때만"}
+
+    def _vars(self):
+        """여러 탭에서 같이 쓰는 설정 값 (한 곳에서 바꾸면 다른 곳도 같이 바뀜)"""
+        from .ind_state import modes_of
+        c = self.cfg
+        self.var_judge = tk.IntVar(value=int(c.get("judge_setting_ms", 0)))
+        self.var_out = tk.IntVar(value=int(c.get("output_setting_ms", 0)))
+        self.var_win = tk.DoubleVar(value=float(c.get("window_ms", 41.6)))
+        self.var_fs = tk.DoubleVar(value=float(c.get("fs_ms", 41.6) or 41.6))
+        self.var_calib = tk.DoubleVar(value=float(c.get("calib_ms", 0.0)))
+        self.var_measure = tk.StringVar(value=c.get("measure", "eye"))
+        self.var_imm = tk.StringVar(value=self.MS_LABELS[modes_of(c.get("indicator", {}))[1]])      # 인디케이터 ms 숫자
+
+    def _ms_box(self, r):
+        """인디케이터 ms 숫자 고르는 칸 ([판정·영점]과 [인디케이터]에 같은 것)"""
+        cb = ttk.Combobox(r, textvariable=self.var_imm, values=list(self.MS_LABELS.values()), state="readonly", width=34, font=(FONT, 9))
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.on_indicator())
+
+    def _paint_judge(self):
+        """[판정선]의 노멀·하드·맥스 버튼: 지금 100% 범위와 같은 것만 노랑 (직접 넣은 숫자면 아무것도 안 켜짐)"""
+        try:
+            v = float(self.var_win.get())
+        except (tk.TclError, ValueError):            # 숫자를 고쳐 쓰는 중
+            return
+        now = self._fs_preset_name(v)
+        for n, b in self.judge_btns.items():
+            on = n == now
+            b.configure(bg=pal.OKC if on else pal.BTN, fg=pal.INK if on else pal.FG)
+        self._cfg(self.lbl_judge, text="100%% 범위 ±%.2f ms%s" % (v, "" if now in self.judge_btns else " (사용자 설정)"))
+
+    def on_judge_btn(self, name):
+        """판정 종류를 한 번에: 100% 범위와 FAST/SLOW 범위를 같이 바꿈 (사용자가 정함, 12-25). 따로 두려면 [판정·영점]에서"""
+        for v in (self.var_win, self.var_fs):
+            v.set(dict(self._fs_presets())[name])
+        self.on_settings()
+
+    # ===== 탭: 나만의 판정선 · 추천과 맞추기 · 이번 곡 (한 판 치고 볼 것과 바꿀 것을 한 화면에)
     def _build_line(self, t):
         self.hello = self._card(t, "처음이세요?", "게임 준비부터 영점까지 하나씩 같이 해요. 중간에 꺼도 다음에 이어서 할 수 있어요.").card
         self._btn(self.hello, "튜토리얼 보기", self.on_tutorial, primary=True).pack(anchor="w", padx=14, pady=(0, 14))
@@ -784,75 +853,65 @@ class App(GraphDraw):
 
         b = self._card(t)
         self._hero = b.card
-        h = tk.Frame(b, bg=CARD)
+        h = tk.Frame(b, bg=pal.CARD)
         h.pack(fill="x")
-        self._lbl(h, "나만의 판정선", 10, True, DIM).pack(side="left")
-        self.lbl_zero = self._lbl(h, "", 9, fg=DIM)
+        self._lbl(h, "나만의 판정선", 10, True, pal.DIM).pack(side="left")
+        self.lbl_zero = self._lbl(h, "", 9, fg=pal.DIM)
         self.lbl_zero.pack(side="right")
-        h = tk.Frame(b, bg=CARD)
+        h = tk.Frame(b, bg=pal.CARD)
         h.pack(fill="x")
         self.lbl_line = self._lbl(h, "", 30, True, anchor="w")
         self.lbl_line.pack(side="left")
         self.lbl_side = self._lbl(h, "", 12, True, anchor="w")
         self.lbl_side.pack(side="left", padx=(10, 0), anchor="s", pady=(0, 11))
-        self.lbl_spread = self._lbl(h, "", 11, fg=FG, anchor="e")
+        self.lbl_spread = self._lbl(h, "", 11, fg=pal.FG, anchor="e")
         self.lbl_spread.pack(side="right", anchor="s", pady=(0, 11))
-        self.cv_line = tk.Canvas(b, height=44, width=200, bg=CARD, highlightthickness=0)
+        self.cv_line = tk.Canvas(b, height=44, width=200, bg=pal.CARD, highlightthickness=0)
         self.cv_line.pack(fill="x", pady=(2, 0))
         self.cv_line.bind("<Configure>", lambda e: self._draw_line())
+        h = tk.Frame(b, bg=pal.CARD)
+        h.pack(fill="x", pady=(8, 0))
+        self._lbl(h, "게임 판정", 10).pack(side="left", padx=(0, 10))
+        self.judge_btns = {}
+        for n, _ in self._fs_presets():
+            self.judge_btns[n] = x = self._btn(h, n.split()[0], lambda n=n: self.on_judge_btn(n), bold=True)
+            x.pack(side="left", padx=(0, 6))
+        self.lbl_judge = self._lbl(h, "", 9, fg=pal.DIM)
+        self.lbl_judge.pack(side="right")
+        self.var_win.trace_add("write", lambda *a: self._paint_judge())      # 어디서 바뀌어도(칸, 프리셋, 래더 판정 띠) 같이 바뀜
+        self._paint_judge()
         self._line_v = None
+        self.lbl_big = {}
+        self._build_adjust(t)
 
         b = self._card(t)
-        h = tk.Frame(b, bg=CARD)
+        h = tk.Frame(b, bg=pal.CARD)
         h.pack(fill="x")
-        self._lbl(h, "이번 곡", 10, True, DIM).pack(side="left")
-        self.lbl_in = self._lbl(h, "", 9, fg=DIM)
+        self._lbl(h, "이번 곡", 10, True, pal.DIM).pack(side="left")
+        self.lbl_in = self._lbl(h, "", 9, fg=pal.DIM)
         self.lbl_in.pack(side="right")
-        g = tk.Frame(b, bg=CARD)
+        g = tk.Frame(b, bg=pal.CARD)
         g.pack(fill="x", pady=(2, 0))
-        self.lbl_big = {}
-        for i, (k, name, col) in enumerate((("fast", "FAST", EARLY), ("slow", "SLOW", LATE), ("rate", "예상 정확도", FG))):
+        for i, (k, name, col) in enumerate((("fast", "FAST", pal.EARLY), ("slow", "SLOW", pal.LATE), ("rate", "예상 정확도", pal.FG))):
             g.columnconfigure(i, weight=1, uniform="a")
-            c = tk.Frame(g, bg=CARD)
+            c = tk.Frame(g, bg=pal.CARD)
             c.grid(row=0, column=i, sticky="w")
             v = self._lbl(c, "-", 22, True, col, anchor="w")
             v.pack(anchor="w")
-            n = self._lbl(c, name, 9, fg=DIM, anchor="w")
+            n = self._lbl(c, name, 9, fg=pal.DIM, anchor="w")
             n.pack(anchor="w")
             self.lbl_big[k], self.lbl_big[k + "_n"] = v, n
-        self.lbl_trust = self._para(b, "", 9, fg=FG)        # 믿음 정도: 게임 결과와 얼마나 같은지
-        self.lbl_trust.pack(fill="x", pady=(6, 0))
-
-        b = self._card(t)
-        h = tk.Frame(b, bg=CARD)
-        h.pack(fill="x")
-        self.lbl_rec_t = self._lbl(h, "추천 판정 타이밍", 10, True, DIM)
-        self.lbl_rec_t.pack(side="left")
-        self.lbl_now = self._lbl(h, "", 9, fg=DIM)
-        self.lbl_now.pack(side="right")
-        g = tk.Frame(b, bg=CARD)
-        g.pack(fill="x", pady=(2, 0))
-        for i, (k, name) in enumerate((("song", "이 곡만 보면"), ("all", "모은 기록 전체"))):
-            g.columnconfigure(i, weight=1, uniform="b")
-            c = tk.Frame(g, bg=CARD)
-            c.grid(row=0, column=i, sticky="w")
-            v = self._lbl(c, "-", 22, True, OKC, anchor="w")
-            v.pack(anchor="w")
-            n = self._lbl(c, name, 9, fg=DIM, anchor="w")
-            n.pack(anchor="w")
-            self.lbl_big["rec_" + k], self.lbl_big["rec_%s_n" % k] = v, n
-        self.lbl_rec = self._para(b, "", 9, fg=FG)
-        self.lbl_rec.pack(fill="x", pady=(6, 0))
+        self.lbl_trust = self._para(b, "", 9, fg=pal.FG)        # 믿음 정도: 게임 결과와 얼마나 같은지
 
         # 곡 끝 한 줄 분석 (결과 화면을 읽은 뒤에만 바뀜)
         self._advcard = self._card(t, "이번 곡 한 줄 분석")
-        self.lbl_adv = self._para(self._advcard, "", 11, fg=FG)
+        self.lbl_adv = self._para(self._advcard, "", 11, fg=pal.FG)
         self.lbl_adv.pack(fill="x")
         self._advcard.card.pack_forget()
         self._adv_on = False
 
         self._morecard = self._card(t)
-        f = WrapFrame(self._morecard, bg=CARD)
+        f = WrapFrame(self._morecard, bg=pal.CARD)
         f.pack(fill="x")
         f.add(self._btn(f, "오답노트 열기", self.on_coach), 0, 6)
         f.add(self._btn(f, "방금 친 곡 리플레이", self.on_replay), 0, 6)
@@ -860,6 +919,83 @@ class App(GraphDraw):
         self.lbl_margin.pack(fill="x", pady=(8, 0))
         self.lbl_sync = self._para(self._morecard, "")
         self.lbl_sync.pack(fill="x")
+
+    def _build_adjust(self, t):
+        """추천 + 바로 바꾸는 칸 (값은 [판정·영점]의 칸과 같은 것)"""
+        b = self._card(t)
+        h = tk.Frame(b, bg=pal.CARD)
+        h.pack(fill="x")
+        self.lbl_rec_t = self._lbl(h, "추천 판정 타이밍", 10, True, pal.DIM)
+        self.lbl_rec_t.pack(side="left")
+        self.lbl_now = self._lbl(h, "", 9, fg=pal.DIM)
+        self.lbl_now.pack(side="right")
+        g = tk.Frame(b, bg=pal.CARD)
+        g.pack(fill="x", pady=(2, 0))
+        for i, (k, name) in enumerate((("song", "이 곡만 보면"), ("all", "모은 기록 전체"))):
+            g.columnconfigure(i, weight=1, uniform="b")
+            c = tk.Frame(g, bg=pal.CARD)
+            c.grid(row=0, column=i, sticky="w")
+            v = self._lbl(c, "-", 22, True, pal.OKC, anchor="w")
+            v.pack(anchor="w")
+            n = self._lbl(c, name, 9, fg=pal.DIM, anchor="w")
+            n.pack(anchor="w")
+            self.lbl_big["rec_" + k], self.lbl_big["rec_%s_n" % k] = v, n
+        self.lbl_rec = self._para(b, "", 9, fg=pal.FG)
+        self.lbl_rec.pack(fill="x", pady=(6, 0))
+        self._ear = tk.Frame(b, bg=pal.CARD)             # 귀판정으로 재는 중일 때만
+        self._btn(self._ear, "눈판정으로 바꾸기", self.on_eye).pack(side="right", anchor="n", padx=(10, 0))
+        self._para(self._ear, "지금은 귀판정으로 재고 있어요. 노트를 보지 않고 소리에만 맞춰 친 판만 맞아요. "
+                              "평소처럼 노트를 보고 쳤다면 눈판정으로 바꿔 주세요.", fg=pal.WARN).pack(side="left", fill="x", expand=True)
+        self._ear_on = False
+        self._adj = tk.Frame(b, bg=pal.CARD)
+        self._adj.pack(fill="x", pady=(10, 0))
+        tk.Frame(self._adj, bg=pal.LINE, height=1).pack(fill="x", pady=(0, 6))
+        r = self._row(self._adj, "판정 타이밍")
+        self._spin(r, self.var_judge, -150, 150, 1, "%.0f", self.on_settings).pack(side="left")
+        self.btn_rec = self._btn(self._adj, "추천값 넣기", self.on_apply_rec, primary=True)
+        self._rec_v = None                                # (칸, 추천값): 바꿀 것이 있을 때만
+        self._rec_row = {"judge": r}
+        self._r_out2 = self._rec_row["out"] = r = self._row(self._adj, "출력 타이밍")
+        self._spin(r, self.var_out, -150, 150, 1, "%.0f", self.on_settings).pack(side="left")
+        self._r_cal2 = r = self._row(self._adj, "영점 보정 ms")
+        self.sp_calib2 = self._spin(r, self.var_calib, -40, 40, 0.5, "%.1f", self.on_calib_manual)
+        self.sp_calib2.pack(side="left")
+        self.btn_zrun2 = self._btn(r, "영점 조절하기", self.on_zero_run)
+        self.btn_zrun2.configure(width=16)
+        self.btn_zrun2.pack(side="left", padx=(10, 0))
+        self._para(self._adj, "판정·출력 타이밍은 게임 설정 화면의 숫자와 늘 같아야 해요. 한쪽을 바꾸면 다른 쪽도 바꿔 주세요.").pack(fill="x", pady=(4, 0))
+
+    def on_eye(self):
+        self.var_measure.set("eye")
+        self.on_settings()
+
+    def on_apply_rec(self):
+        """[추천값 넣기]: 디맥냥이 칸에만 넣음. 게임 설정은 사람이 같은 숫자로 바꿔야 함"""
+        if self._rec_v is None:
+            return
+        k, v = self._rec_v
+        (self.var_judge if k == "judge" else self.var_out).set(v)
+        self.on_settings()
+        self.set_status(msg="디맥냥이의 %s 타이밍을 %+d로 바꿨어요. 게임 설정에서도 똑같이 %+d로 바꿔 주세요." % (
+            "판정" if k == "judge" else "출력", v, v))
+
+    def _show_rec(self, rec):
+        """추천을 넣는 버튼과 귀판정 알림 (바뀔 때만 다시 놓음)"""
+        if rec != self._rec_v:
+            self._rec_v = rec
+            self.btn_rec.pack_forget()
+            if rec is not None:
+                self.btn_rec.configure(text="추천값 %+d 넣기" % rec[1])
+                self.btn_rec.pack(in_=self._rec_row[rec[0]], side="left", padx=(10, 0))
+                self.btn_rec.lift()
+        ear = self.cfg.get("measure", "eye") == "ear"
+        if ear != self._ear_on:
+            self._ear_on = ear
+            if ear:
+                self._ear.pack(fill="x", pady=(8, 0), before=self._adj)
+            else:
+                self._ear.pack_forget()
+            self.apply_detail()
 
     def _draw_line(self):
         """판정선 그림: 가운데 = 딱 맞음, 초록 띠 = 100% 범위, 노란 점 = 내 평균, 옅은 노랑 = 흔들림"""
@@ -871,29 +1007,27 @@ class App(GraphDraw):
         win = float(self.cfg.get("window_ms", 125.0 / 3.0))
         R, y = win * 1.5, 16
         def X(ms): return 4 + (max(-R, min(R, ms)) + R) / (2 * R) * (W - 8)
-        cv.create_rectangle(X(-R), y - 4, X(R), y + 4, fill="#262a35", outline="")
-        cv.create_rectangle(X(-win), y - 4, X(win), y + 4, fill="#2c4a3b", outline="")
+        cv.create_rectangle(X(-R), y - 4, X(R), y + 4, fill=pal.TRACK, outline="")
+        cv.create_rectangle(X(-win), y - 4, X(win), y + 4, fill=pal.BAND, outline="")
         if v:
             mj, sd = v
-            cv.create_rectangle(X(mj - sd), y - 4, X(mj + sd), y + 4, fill="#7d6a35", outline="")
-        cv.create_line(X(0), y - 10, X(0), y + 10, fill="#ffffff", width=2)
+            cv.create_rectangle(X(mj - sd), y - 4, X(mj + sd), y + 4, fill=pal.SPREAD, outline="")
+        cv.create_line(X(0), y - 10, X(0), y + 10, fill=pal.FG, width=2)
         if v:
-            cv.create_oval(X(v[0]) - 7, y - 7, X(v[0]) + 7, y + 7, fill=OKC, outline=CARD, width=2)
+            cv.create_oval(X(v[0]) - 7, y - 7, X(v[0]) + 7, y + 7, fill=pal.OKC, outline=pal.CARD, width=2)
         for ms, tx in ((-win, "+%.0f" % win), (0, "0"), (win, "−%.0f" % win)):
-            cv.create_text(X(ms), y + 20, text=tx, fill=DIM, font=(FONT, 8))
-        cv.create_text(4, y + 20, text="빠름", fill=EARLY, font=(FONT, 8), anchor="w")
-        cv.create_text(W - 4, y + 20, text="느림", fill=LATE, font=(FONT, 8), anchor="e")
+            cv.create_text(X(ms), y + 20, text=tx, fill=pal.DIM, font=(FONT, 8))
+        cv.create_text(4, y + 20, text="빠름", fill=pal.EARLY, font=(FONT, 8), anchor="w")
+        cv.create_text(W - 4, y + 20, text="느림", fill=pal.LATE, font=(FONT, 8), anchor="e")
 
-    # ===== 탭 1: 그래프
+    # ===== 탭: 그래프
     def _build_graph(self, t_graph):
-        gb = tk.Frame(t_graph, bg=BG)
-        self._gbar = gb
+        gb = tk.Frame(t_graph, bg=pal.BG)
         self._t_graph = t_graph
         gb.pack(side="bottom", fill="x", padx=4, pady=(2, 6))
         self._btn(gb, "기록 불러오기", self.on_load).pack(side="left", padx=(2, 4))
         self._btn(gb, "CSV 저장", self.on_csv).pack(side="left")
-        gsel = tk.Frame(t_graph, bg=BG)
-        self._gsel = gsel
+        gsel = tk.Frame(t_graph, bg=pal.BG)
         gsel.pack(fill="x", padx=6, pady=(10, 2))
         self.graph_names = GRAPH_NAMES
         gsv = self.cfg.get("graph", self.graph_names[0])
@@ -910,12 +1044,12 @@ class App(GraphDraw):
         self.lbl_graph = self._para(t_graph, "", 9, height=2)
         self.lbl_graph.configure(anchor="nw")
         self.lbl_graph.pack(fill="x", padx=8)
-        self.cv = tk.Canvas(t_graph, width=420, height=130, bg="#101217", highlightthickness=0)
+        self.cv = tk.Canvas(t_graph, width=420, height=130, bg=pal.FIELD, highlightthickness=0)
         self.cv.pack(padx=6, pady=2, fill="x")
         # '전체 보기'용 그래프 2개 (평소엔 숨김)
-        self.cv2 = tk.Canvas(t_graph, width=420, height=130, bg="#101217", highlightthickness=0)
+        self.cv2 = tk.Canvas(t_graph, width=420, height=130, bg=pal.FIELD, highlightthickness=0)
         # 곡 흐름 아래 패턴 띠 (곡이 끝나고 오답노트 분석이 나오면 보임)
-        self.cv_pat = tk.Canvas(t_graph, width=420, height=40, bg="#101217", highlightthickness=0)
+        self.cv_pat = tk.Canvas(t_graph, width=420, height=40, bg=pal.FIELD, highlightthickness=0)
         self._pat_shown = False
         self._all_view = False
         cols = ("n", "mean", "std", "fast", "slow", "in", "etc")
@@ -928,19 +1062,12 @@ class App(GraphDraw):
         self.tree.column("#0", width=120)
         self.tree.pack(fill="both", expand=True, padx=6, pady=4)
 
-    # ===== 탭 2: 판정·영점
+    # ===== 탭: 판정·영점
     def _build_judge(self, t):
         from .session import GAME_MODES
-        self.var_judge = tk.IntVar(value=int(self.cfg.get("judge_setting_ms", 0)))
-        self.var_out = tk.IntVar(value=int(self.cfg.get("output_setting_ms", 0)))
-        self.var_win = tk.DoubleVar(value=float(self.cfg.get("window_ms", 41.6)))
-        self.var_fs = tk.DoubleVar(value=float(self.cfg.get("fs_ms", 41.6) or 41.6))
-        self.var_calib = tk.DoubleVar(value=float(self.cfg.get("calib_ms", 0.0)))
         b = self._card(t, "게임 설정과 똑같이", "게임 설정 화면의 숫자를 그대로 넣어요. 게임에서 바꾸면 여기도 같이 바꿔 주세요.")
         r = self._row(b, "판정 타이밍")
         self._spin(r, self.var_judge, -150, 150, 1, "%.0f", self.on_settings).pack(side="left")
-        self._adv_rows = []
-        self._judge_card = b
         self._r_out = self._row(b, "출력 타이밍")
         self._spin(self._r_out, self.var_out, -150, 150, 1, "%.0f", self.on_settings).pack(side="left")
         self._r_win = self._row(b, "100% 범위 ±")
@@ -954,22 +1081,25 @@ class App(GraphDraw):
             cb.pack(side="left", padx=(8, 0))
             cb.bind("<<ComboboxSelected>>", lambda e, pv=pv, var=var: self.on_fs_preset(pv, var))
 
+        b = self._card(t, "인디케이터 ms 숫자", "친 노트가 몇 ms 빨랐는지·늦었는지 인디케이터에 숫자로 보여줘요. [설정] → [인디케이터]의 칸과 같은 값이에요.")
+        self._ms_box(self._row(b, "ms 숫자"))
+
         b = self._card(t, "영점", "게임과 디맥냥이 사이의 오차를 맞추는 값이에요. [보정 적용]을 눌러야만 바뀌어요.")
         r = self._row(b, "영점 보정 ms")
         self.sp_calib = self._spin(r, self.var_calib, -40, 40, 0.5, "%.1f", self.on_calib_manual)
         self.sp_calib.pack(side="left")
-        self.lbl_zero2 = self._lbl(r, "", 9, fg=DIM)
+        self.lbl_zero2 = self._lbl(r, "", 9, fg=pal.DIM)
         self.lbl_zero2.pack(side="left", padx=10)
-        f = WrapFrame(b, bg=CARD)
+        f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x", pady=(6, 0))
         self.btn_zrun = self._btn(f, "영점 조절하기", self.on_zero_run, primary=True)
         self.btn_zrun.configure(width=16)          # '영점 조절 그만두기'로 바뀌어도 옆 버튼과 안 겹치게 폭 고정
         f.add(self.btn_zrun, 0, 6)
         f.add(self._btn(f, "모은 곡 보기", self.on_game_calib), 0, 6)
         f.add(self._btn(f, "영점이란?", self.on_zero_help), 0, 6)
-        self._advin = tk.Frame(b, bg=CARD)          # 자세히 보기에서만
+        self._advin = tk.Frame(b, bg=pal.CARD)          # 자세히 보기에서만
         self._advin.pack(fill="x", pady=(8, 0))
-        fb = WrapFrame(self._advin, bg=CARD)
+        fb = WrapFrame(self._advin, bg=pal.CARD)
         fb.pack(fill="x")
         fb.add(self._lbl(fb, "버튼별로 따로", 10), 0, 8)
         self.var_split = {}
@@ -983,28 +1113,26 @@ class App(GraphDraw):
 
         b = self._card(t, "재는 방법과 저장", "숫자는 모두 지금 설정 기준 ms예요. + = 빠르게(FAST), − = 늦게(SLOW)")
         self._r_meas = self._row(b, "측정")
-        self.var_measure = tk.StringVar(value=self.cfg.get("measure", "eye"))
         for txt, val in (("눈판정 (소리 끔)", "eye"), ("귀판정", "ear")):
             tk.Radiobutton(self._r_meas, text=txt, value=val, variable=self.var_measure, command=self.on_settings,
-                           **self._ckw(self._r_meas)).pack(side="left", padx=(0, 8))
+                           **look.toggle_kw(self._r_meas, True)).pack(side="left", padx=(0, 8))
         self._r_pre = r = self._row(b, "설정 묶음")
         self.var_preset = tk.IntVar(value=1 if self.cfg.get("preset_on") else 0)
         for txt, val in (("하나로", 0), ("게임 모드마다 따로", 1)):
             tk.Radiobutton(r, text=txt, value=val, variable=self.var_preset, command=self.on_preset,
-                           **self._ckw(r)).pack(side="left", padx=(0, 8))
-        self.f_gmode = tk.Frame(r, bg=CARD)          # 게임 모드마다 따로일 때만
+                           **look.toggle_kw(r, True)).pack(side="left", padx=(0, 8))
+        self.f_gmode = tk.Frame(r, bg=pal.CARD)          # 하나로 써도 늘 보임 (숨기면 어디 갔는지 못 찾음)
         self.var_gmode = tk.StringVar(value=self.cfg.get("game_mode", GAME_MODES[0]))
         cgm = ttk.Combobox(self.f_gmode, textvariable=self.var_gmode, values=GAME_MODES, state="readonly", width=11,
                            font=(FONT, 9))
         cgm.pack(side="left")
         cgm.bind("<<ComboboxSelected>>", lambda e: self.on_gmode())
-        if self.cfg.get("preset_on"):
-            self.f_gmode.pack(side="left")
+        self.f_gmode.pack(side="left")
         self.var_detail = tk.IntVar(value=1 if self.cfg.get("detail_view") else 0)
         self._ck(b, "자세히 보기 (출력 타이밍 · FAST/SLOW 범위 · 버튼별 영점 · 귀판정)", self.var_detail,
                  self.on_detail).pack(anchor="w", pady=(6, 0))
 
-    # ===== 탭 3: 인디케이터
+    # ===== [설정] 안: 인디케이터
     def _build_ind(self, t):
         io = self.cfg.get("indicator", {})
         self.var_ind = tk.IntVar(value=1 if io.get("enabled", True) else 0)
@@ -1013,7 +1141,7 @@ class App(GraphDraw):
         self.var_its = tk.IntVar(value=int(round(float(io.get("text_scale", 1.0)) * 100)))
         if not self.obs_edition:
             b = self._card(t, "기어 위 인디케이터", "친 노트가 얼마나 빨랐는지·늦었는지 게임 위에 바로 보여줘요.")
-            f3 = WrapFrame(b, bg=CARD)
+            f3 = WrapFrame(b, bg=pal.CARD)
             f3.pack(fill="x")
             f3.add(self._ck(f3, "켜기", self.var_ind, self.on_indicator), 0, 10)
             self.btn_move = self._btn(f3, "인디케이터 이동", self.on_ind_move)
@@ -1025,14 +1153,11 @@ class App(GraphDraw):
             self.btn_move = self._btn(t, "인디케이터 이동", self.on_ind_move)
         # 모양
         from .ind_state import modes_of
-        fm, mm = modes_of(io)
+        fm = modes_of(io)[0]
         self.FS_LABELS = {"off": "표기 안 함", "fs": "FAST/SLOW 범위를 벗어났을 때", "win": "100% 범위를 벗어났을 때"}
-        self.MS_LABELS = {"off": "표기 안 함", "all": "모든 노트 (FAST/SLOW 범위 밖은 색으로)",
-                          "fs": "FAST/SLOW 범위를 벗어났을 때만", "win": "100% 범위를 벗어났을 때만"}
         self.FADE_LABELS = {"weak": "약하게", "mid": "보통", "strong": "강하게 (최근 것만 진하게)"}
         self.TFADE_LABELS = {"end": "끝에서만 (마지막 30%)", "mid": "보통 (40%부터 서서히)", "linear": "뜨자마자 서서히"}
         self.var_ifm = tk.StringVar(value=self.FS_LABELS[fm])
-        self.var_imm = tk.StringVar(value=self.MS_LABELS[mm])
         self.var_ifade = tk.StringVar(value=self.FADE_LABELS.get(io.get("fade", "weak"), "약하게"))
         self.var_itfade = tk.StringVar(value=self.TFADE_LABELS.get(io.get("text_fade", "end"), "끝에서만 (마지막 30%)"))
         self.var_ibar = tk.IntVar(value=1 if io.get("bar", True) else 0)
@@ -1042,14 +1167,17 @@ class App(GraphDraw):
                                            ("글자가 남는 시간 (초)", self.var_fl, 0.3, 5, 0.1, "%.1f"),
                                            ("글자 크기 %", self.var_its, 50, 250, 10, "%.0f")):
             self._spin(self._row(b, txt), var, lo, hi, inc, fmt, self.on_indicator, 5).pack(side="left")
-        for txt, var, labels in (("FAST/SLOW 글자", self.var_ifm, self.FS_LABELS), ("ms 숫자", self.var_imm, self.MS_LABELS),
+        for txt, var, labels in (("FAST/SLOW 글자", self.var_ifm, self.FS_LABELS), ("ms 숫자", None, None),
                                  ("선 연해짐", self.var_ifade, self.FADE_LABELS),
                                  ("글자 연해짐", self.var_itfade, self.TFADE_LABELS)):
+            if var is None:
+                self._ms_box(self._row(b, txt))
+                continue
             cbx = ttk.Combobox(self._row(b, txt), textvariable=var, values=list(labels.values()), state="readonly",
                                width=34, font=(FONT, 9))
             cbx.pack(side="left")
             cbx.bind("<<ComboboxSelected>>", lambda e: self.on_indicator())
-        f = WrapFrame(b, bg=CARD)
+        f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x", pady=(4, 0))
         f.add(self._ck(f, "인디케이터 막대 사용", self.var_ibar, self.on_indicator), 0, 10)
         f.add(self._ck(f, "FAST/SLOW 색 반대로", self.var_iswap, self.on_indicator), 0, 4)
@@ -1059,10 +1187,10 @@ class App(GraphDraw):
                                         "크기는 OBS에서 늘리지 말고 아래 '크기 %'로 바꿔 주세요.")
         self.var_obs = tk.IntVar(value=1 if obs_opts(self.cfg)["enabled"] else 0)
         self.var_obss = tk.IntVar(value=int(round(obs_scale(self.cfg) * 100)))
-        f = WrapFrame(b, bg=CARD)
+        f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x")
         f.add(self._ck(f, "켜기", self.var_obs, self.on_obs), 0, 10)
-        pf = tk.Frame(f, bg=CARD)
+        pf = tk.Frame(f, bg=pal.CARD)
         self._lbl(pf, "크기 %", 10).pack(side="left")
         self._spin(pf, self.var_obss, 50, 400, 10, "%.0f", self.on_obs, 5).pack(side="left", padx=(6, 0))
         f.add(pf, 0, 10)
@@ -1071,28 +1199,66 @@ class App(GraphDraw):
         self.lbl_range = self._para(b, "")
         self.lbl_range.pack(fill="x", pady=(8, 0))
 
-    # ===== 탭 4: 오답노트·기록
+    # ===== 탭: 오답노트·기록
     def _build_rec(self, t):
         b = self._card(t, "오답노트", "방금 친 곡에서 어디서 밀리고 당겼는지 박자·패턴별로 짚어줘요.")
         self._btn(b, "오답노트 열기", self.on_coach, primary=True).pack(anchor="w")
         b = self._card(t, "리플레이", "복원한 채보 위에 내가 누른 키를 겹쳐서 게임처럼 다시 봐요.")
-        f = WrapFrame(b, bg=CARD)
+        f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x")
         f.add(self._btn(f, "방금 친 곡", self.on_replay, bold=True), 0, 6)
         f.add(self._btn(f, "저장한 기록에서 고르기", self.on_replay_file), 0, 6)
         b = self._card(t, "기록 저장", "켜 두면 곡이 끝날 때마다 결과 화면 사진과 친 기록을 곡 이름으로 저장해요.")
         self.var_rec = tk.IntVar(value=1 if self.cfg.get("record_save") else 0)
-        f = WrapFrame(b, bg=CARD)
+        f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x")
         f.add(self._ck(f, "자동으로 저장", self.var_rec, self.on_record), 0, 10)
         f.add(self._btn(f, "폴더 열기", self.on_record_dir), 0, 6)
         f.add(self._btn(f, "기록 불러오기", self.on_load), 0, 6)
         f.add(self._btn(f, "지금까지 CSV로 저장", self.on_csv), 0, 6)
 
-    # ===== 탭 5: 설정
+    # ===== 탭: 설정 (위의 버튼으로 네 쪽을 오감)
+    SET_PAGES = ("화면·키", "인디케이터", "창·기록", "색")
+
     def _build_set(self, t):
+        seg = tk.Frame(t, bg=pal.CARD, highlightthickness=1, highlightbackground=pal.LINE)
+        seg.pack(anchor="w", padx=2, pady=(2, 4))
+        look.round_card(seg, pal.BG, 8)
+        self._subs, self._sub = {}, None
+        for name, make in zip(self.SET_PAGES, (self._build_screen, self._build_ind, self._build_win, self._build_color)):
+            bt = Btn(seg, name, lambda n=name: self._show_set(n, True), font=(FONT, 10, "bold"), padx=14, pady=4)
+            bt.pack(side="left", padx=3, pady=3)
+            fr = tk.Frame(t, bg=pal.BG)
+            box = ScrollBox(fr)
+            self._subs[name] = (bt, fr, box)
+            make(box.body)
+        n = self.cfg["ui"].get("set_page")
+        self._show_set(n if n in self._subs else self.SET_PAGES[0])
+
+    def _show_set(self, name, save=False):
+        if self._sub != name:
+            if self._sub:
+                self._subs[self._sub][1].pack_forget()
+            self._sub = name
+            self._subs[name][1].pack(fill="both", expand=True)
+            self._set_box = self._subs[name][2]
+            for n, (bt, _, _) in self._subs.items():
+                on = n == name
+                bt.configure(bg=pal.OKC if on else pal.CARD, fg=pal.INK if on else pal.FG)
+        if save and self.cfg["ui"].get("set_page") != name:
+            self.cfg["ui"]["set_page"] = name
+            self.ctrl.save_cfg()
+
+    def go_page(self, name):
+        """이름으로 화면 열기 ([설정] 안의 쪽 이름도 됨)"""
+        if name in self.SET_PAGES:
+            self._show_set(name, True)
+            name = "설정"
+        self.nb.select(self._tabs[self.TAB_NAMES.index(name)])
+
+    def _build_screen(self, t):
         b = self._card(t, "화면과 키", "처음 한 번만 맞추면 돼요. 차근차근 하려면 위의 [튜토리얼 보기]를 눌러 주세요.")
-        f = WrapFrame(b, bg=CARD)
+        f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x")
         for txt, cmd in (("영역 보정", self.on_calib), ("미리보기", self.on_preview), ("키 설정", self.on_keys)):
             f.add(self._btn(f, txt, cmd), 0, 6)
@@ -1105,7 +1271,7 @@ class App(GraphDraw):
         self._para(b, "게임 설정과 같게 골라요. 위치마다 영역 보정을 따로 기억하고, 처음 고른 위치는 화면 폭의 1/3만큼 "
                       "옮겨서 시작해요. 어긋나면 그 위치에서 [영역 보정]을 해 주세요.").pack(fill="x")
         b = self._card(t, "노트 스킨", "해당되는 것만 켜 주세요. 보통 스킨이면 모두 꺼 두면 돼요.")
-        f = WrapFrame(b, bg=CARD)
+        f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x")
         self.var_dark = tk.IntVar(value=1 if self.cfg.get("dark_notes") else 0)
         self.var_ring = tk.IntVar(value=1 if self.cfg.get("ring_notes") else 0)
@@ -1117,6 +1283,8 @@ class App(GraphDraw):
                                "컴퓨터가 버거우면 꺼 보세요. 끄면 예전 방식 그대로예요.")
         self.var_precise = tk.IntVar(value=1 if self.cfg.get("precise", True) else 0)
         self._ck(b, "정교한 캡처 사용", self.var_precise, self.on_precise).pack(anchor="w")
+
+    def _build_win(self, t):
         b = self._card(t, "창과 기록")
         self.var_alpha = tk.IntVar(value=int(round(float(self.cfg["ui"].get("alpha", 0.92)) * 100)))
         self._spin(self._row(b, "창 투명도 %"), self.var_alpha, 40, 100, 5, "%.0f", self.on_alpha, 5).pack(side="left")
@@ -1124,11 +1292,23 @@ class App(GraphDraw):
         self._ck(b, "디맥냥이 창을 항상 위에", self.var_top, self.on_topmost).pack(anchor="w")
         self.var_focus = tk.IntVar(value=1 if self.cfg.get("focus_only", True) else 0)
         self._ck(b, "게임 창이 맨 앞일 때만 키 기록 (켜 두는 게 좋아요)", self.var_focus, self.on_focus_only).pack(anchor="w")
-        df = tk.Frame(b, bg=CARD)
+        df = tk.Frame(b, bg=pal.CARD)
         df.pack(anchor="w")
         self.var_diag = tk.IntVar(value=1 if self.cfg.get("diag_8b") else 0)
         self._ck(df, "진단용 화면 저장 (문제를 알려줄 때만)", self.var_diag, self.on_diag).pack(side="left")
         self._btn(df, "폴더", self.on_open_dumps).pack(side="left", padx=6)
+
+    def _build_color(self, t):
+        b = self._card(t, "화면 색", "누르면 바로 바뀌어요. 게임 위 인디케이터 색은 그대로예요.")
+        f = WrapFrame(b, bg=pal.CARD)
+        f.pack(fill="x")
+        for name in look.THEMES:
+            f.add(look.Swatch(f, name, self.on_theme), 0, 10)
+
+        b = self._card(t, "노트 색", "리플레이와 튜토리얼 키 그림에 쓰는 색이에요. 색을 누르면 바로 바뀌고, 원하는 색은 RGB 숫자로 정할 수 있어요.")
+        nc = look.NoteColors(b, self.cfg["ui"].setdefault("note_colors", {}), self.ctrl.save_cfg)
+        nc.pack(fill="x")
+        self._btn(b, "모두 처음 색으로", lambda: nc.set(None, None)).pack(anchor="w", pady=(8, 0))
 
     def window_rect(self):
         """이 창이 화면에서 차지하는 곳 (테두리·제목 표시줄 몫 포함): 결과 화면 글자 인식 때 가리는 데 씀"""
@@ -1207,9 +1387,8 @@ class App(GraphDraw):
             pass
         if self.var_measure.get() != self.cfg.get("measure", "eye") and (self.ses.past or self.ses.results):
             self.set_status(msg="측정 방식을 바꿨어요. 눈판정·귀판정 기록이 섞이면 추천이 둘 다 틀어지니, "
-                                "아래 [초기화]를 누르고 새로 시작해 주세요.")
+                                "위의 [초기화]를 누르고 새로 시작해 주세요.")
         self.cfg["measure"] = self.var_measure.get()
-        self.cfg["recent"] = 0          # '최근 N개' 옵션은 없앰 (초기화로 끊어 쓰면 됨)
         # 값은 바로 적용(인디케이터), 저장·다시그리기는 연달아 바꿀 때 한 번만
         if getattr(self, "_set_job", None):
             try:
@@ -1221,6 +1400,7 @@ class App(GraphDraw):
     def _settings_flush(self):
         self._set_job = None
         self.ctrl.save_cfg()
+        self._draw_line()                  # 기록이 없어도 초록 띠(100% 범위)는 새 값으로
         self.refresh()
 
     def on_calib_manual(self):
@@ -1315,7 +1495,11 @@ class App(GraphDraw):
             self.on_indicator()
         self.indicator.set_moving(on)
         self.btn_move.configure(text="이동 끝" if on else "인디케이터 이동",
-                                bg=OKC if on else BTN, fg="#111" if on else FG)
+                                bg=pal.OKC if on else pal.BTN, fg=pal.INK if on else pal.FG)
+
+    def _show_page(self, i):
+        self.rail.select(i)
+        self.lbl_page.configure(text=self.TAB_NAMES[i])
 
     def on_tab(self):
         """고른 탭을 기억해 두었다가 다음에 그 탭으로 연다"""
@@ -1323,6 +1507,7 @@ class App(GraphDraw):
             i = self._tabs.index(self.root.nametowidget(self.nb.select()))
         except Exception:
             return
+        self._show_page(i)
         if self.cfg["ui"].get("tab_name") != self.TAB_NAMES[i]:
             self.cfg["ui"]["tab"] = i
             self.cfg["ui"]["tab_name"] = self.TAB_NAMES[i]
@@ -1346,12 +1531,12 @@ class App(GraphDraw):
         for v, b in self.mode_btns.items():
             if v == "auto":
                 on = auto
-                b.configure(bg=OKC if on else CARD, fg="#111" if on else DIM, activebackground=OKC if on else BTN_ON)
+                b.configure(bg=pal.OKC if on else pal.CARD, fg=pal.INK if on else pal.DIM, activebackground=pal.OKC if on else pal.BTN_ON)
             elif v == cur:
-                b.configure(bg="#5a4f2c" if auto else OKC, fg="#ffe9b8" if auto else "#111",
-                            activebackground="#5a4f2c" if auto else OKC)
+                b.configure(bg=pal.SOFT if auto else pal.OKC, fg=pal.SOFT_FG if auto else pal.INK,
+                            activebackground=pal.SOFT if auto else pal.OKC)
             else:
-                b.configure(bg=CARD, fg=DIM, activebackground=BTN_ON, activeforeground=FG)
+                b.configure(bg=pal.CARD, fg=pal.DIM, activebackground=pal.BTN_ON, activeforeground=pal.FG)
 
     def on_dark(self):
         self.cfg["dark_notes"] = bool(self.var_dark.get())
@@ -1460,20 +1645,14 @@ class App(GraphDraw):
         except Exception:
             pass
         self.ctrl.save_cfg()
+        self._draw_line()
         self.refresh()
 
     def on_preset(self):
-        """[기본] ↔ [프리셋 사용]: 지금 값을 지금 묶음에 저장하고 바뀐 쪽 값을 불러옴. 프리셋 사용이면 게임 모드 칸을 보임"""
+        """[기본] ↔ [프리셋 사용]: 지금 값을 지금 묶음에 저장하고 바뀐 쪽 값을 불러옴"""
         on = bool(self.var_preset.get())
         if not self.ses.set_preset_on(on):
             return
-        try:
-            if on:
-                self.f_gmode.pack(side="left")
-            else:
-                self.f_gmode.pack_forget()
-        except Exception:
-            pass
         self._after_preset_change(self.ses.cur_preset())
 
     def on_gmode(self):
@@ -1482,6 +1661,11 @@ class App(GraphDraw):
         if new == self.cfg.get("game_mode"):
             return
         self.ses.switch_gmode(new)
+        if not self.ses.preset_on():                 # [하나로]: 어떤 모드인지만 기억하고 값은 그대로
+            self.ctrl.save_cfg()
+            self.set_status(msg="게임 모드: %s · 설정값은 그대로예요 (모드마다 다르게 쓰려면 [게임 모드마다 따로])" % new)
+            self.refresh()
+            return
         self._after_preset_change(new)
 
     def _after_preset_change(self, new):
@@ -1611,7 +1795,7 @@ class App(GraphDraw):
             else:
                 self._kfix_btn.pack_forget()
         if not self._kbar_on:
-            self.kbar.pack(fill="x", padx=10, pady=2)
+            self.kbar.pack(fill="x", padx=16, pady=3)
             self._kbar_on = True
 
     def on_detail(self):
@@ -1632,12 +1816,16 @@ class App(GraphDraw):
             self._advin.pack(fill="x", pady=(8, 0))
         else:
             self._advin.pack_forget()
+        if on or self.cfg.get("measure", "eye") == "ear":        # [판정선]의 출력 타이밍 칸
+            self._r_out2.pack(fill="x", pady=4, before=self._r_cal2)
+        else:
+            self._r_out2.pack_forget()
 
     def checklist(self):
         """첫 실행 체크리스트: [(이름, 됐는지)]"""
         c, ses = self.cfg, self.ses
         nres = len(ses.results)
-        return [("① 영역 보정 ([설정] 탭)", bool(c.get("geometry"))),
+        return [("① 영역 보정 ([설정] → 화면·키)", bool(c.get("geometry"))),
                 ("② 모드 고르기 (위 4B~8B)", bool(c.get("mode_picked")) or nres > 0),
                 ("③ 키 확인 (곡 끝에 키 알림 없으면 끝)", bool(c.get("keys_ok"))),
                 (("④ 게임 판정·출력 타이밍 입력 ([판정·영점] 탭)" if c.get("detail_view") else
@@ -1657,9 +1845,7 @@ class App(GraphDraw):
         go = self.started()
         if go == getattr(self, "_tut_hot", True):       # 한 곡이라도 분석했으면 [튜토리얼 보기]는 차분한 색으로
             self._tut_hot = not go
-            self.btn_tut.configure(bg=BTN if go else OKC, fg=FG if go else "#15171c",
-                                   activebackground=BTN_ON if go else "#ffe09a",
-                                   activeforeground=FG if go else "#15171c")
+            self.btn_tut.configure(bg=pal.BTN if go else pal.OKC, fg=pal.FG if go else pal.INK)
         show = not self.cfg.get("checklist_hide") and not done and bool(self.cfg.get("geometry")) and not self.ses.zero_run_on()
         if not show:
             if self._chk_on:
@@ -1670,7 +1856,7 @@ class App(GraphDraw):
         self._cfg(self.lbl_chk, text="처음 설정 %d/%d · 다음: %s" % (sum(d for _, d in items), len(items),
                                                               nxt.split(" (")[0][2:]))
         if not self._chk_on:
-            self.chk.pack(fill="x", padx=10, pady=(2, 2), before=self._sumbox)
+            self.chk.pack(fill="x", padx=16, pady=(3, 3), before=self._sumbox)
             self._chk_on = True
 
     ZERO_HELP = ("영점 = 디제이맥스와 이 분석기 사이의 오차를 맞추는 값이에요. 게임에는 없는 값이고, "
@@ -1696,12 +1882,13 @@ class App(GraphDraw):
             pass
         top = self._zhelp_win = tk.Toplevel(self.root)
         top.title("영점이란?")
-        top.configure(bg=BG)
+        top.configure(bg=pal.BG)
+        look.window(top)
         top.attributes("-topmost", True)
         for i, para in enumerate(self.ZERO_HELP.split("\n\n")):
-            tk.Label(top, text=para, bg=BG, fg=OKC if i == 0 else FG, font=(FONT, 10, "bold" if i == 0 else "normal"),
+            tk.Label(top, text=para, bg=pal.BG, fg=pal.OKC if i == 0 else pal.FG, font=(FONT, 10, "bold" if i == 0 else "normal"),
                      justify="left", anchor="w", wraplength=540).pack(fill="x", padx=14, pady=(10 if i == 0 else 4, 2))
-        tk.Button(top, text="닫기", command=top.destroy, bg="#262a35", fg=FG, relief="flat",
+        Btn(top, text="닫기", command=top.destroy, bg=pal.BTN, fg=pal.FG, relief="flat",
                   font=(FONT, 9), padx=10).pack(anchor="e", padx=14, pady=10)
 
     def on_zero_run(self):
@@ -1730,7 +1917,8 @@ class App(GraphDraw):
     def _show_zbar(self):
         on = self.ses.zero_run_on()
         try:
-            self._cfg(self.btn_zrun, text="영점 조절 그만두기" if on else "영점 조절하기")
+            for w in (self.btn_zrun, self.btn_zrun2):
+                self._cfg(w, text="영점 조절 그만두기" if on else "영점 조절하기")
         except Exception:
             pass
         if not on:
@@ -1743,14 +1931,14 @@ class App(GraphDraw):
         self._cfg(self.lbl_zbar, text=("영점 %+.1f이 잘 맞아요 (%d판, 맞는 범위 %+.1f ±%.1f). [끝내기]를 누르면 돼요" % (
             z["cur"], z["n"], z["best"], z["half"])) if ok else self.ses.zero_run_text(z))
         self._cfg(self._zstop_btn, text="끝내기" if ok else "그만두기")
-        can = "best" in z and not z.get("amb") and not ok           # 적용할 추천이 있을 때만 [보정 적용]
+        can = "best" in z and not z.get("amb") and not z.get("at_end") and not z.get("inside")      # 적용할 추천이 있을 때만 [보정 적용]
         if can != bool(self._zapply_btn.winfo_manager()):
             if can:
                 self._zapply_btn.pack(side="left", padx=2, before=self._zstop_btn)
             else:
                 self._zapply_btn.pack_forget()
         if not self._zbar_on:
-            self.zbar.pack(fill="x", padx=10, pady=2)
+            self.zbar.pack(fill="x", padx=16, pady=3)
             self._zbar_on = True
 
     def on_apply_suggest(self):
@@ -1774,12 +1962,11 @@ class App(GraphDraw):
         self.lbl_banner.configure(
             text="영점을 %+.1f → %+.1f로 바꾸는 게 좋아요\n결과 화면 %d곡으로 보니 맞는 범위가 %+.1f ~ %+.1f예요." % (cur, b, n, lo, hi))
         if not self._banner_on:
-            self.banner.pack(fill="x", padx=10, pady=2)
+            self.banner.pack(fill="x", padx=16, pady=3)
             self._banner_on = True
 
     def on_load(self):
-        r = self._pick_record()
-        return RecordViewer(self, *r) if r else None
+        self._pick_record(lambda *r: RecordViewer(self, *r))
 
     def on_replay(self):
         """방금 끝난 곡 리플레이"""
@@ -1788,18 +1975,19 @@ class App(GraphDraw):
 
     def on_replay_file(self):
         """저장한 기록을 골라 리플레이 (여러 곡이 들어 있으면 곡을 고를 수 있게 기록 보기 창으로)"""
-        r = self._pick_record()
-        if not r:
-            return None
-        name, cfg, songs = r
-        if len(songs) > 1:
-            return RecordViewer(self, *r)
-        from . import replay
-        return replay.open_song(self, songs[0], cfg, name.replace("_raw.csv", ""))
+        def show(name, cfg, songs):
+            if len(songs) > 1:
+                RecordViewer(self, name, cfg, songs)
+                return
+            from . import replay
+            replay.open_song(self, songs[0], cfg, name.replace("_raw.csv", ""))
+        self._pick_record(show)
 
-    def _pick_record(self):
-        """저장한 기록 고르기 → (파일 이름, 설정, 곡들) 또는 None"""
+    def _pick_record(self, then):
+        """저장한 기록을 골라 then(파일 이름, 설정, 곡들). 읽는 데 0.2~0.5초 걸려 따로 읽는다 (창이 멈추지 않게)"""
         from . import record
+        if getattr(self, "_load_busy", False):             # 읽는 중에 또 눌러도 하나만
+            return
         rd = record.record_dir(self.cfg)
         p = filedialog.askopenfilename(initialdir=rd if os.path.isdir(rd) else C.app_dir(), title="저장한 기록 불러오기",
                                        filetypes=[("분석기 기록", "*.csv"), ("모든 파일", "*.*")])
@@ -1809,16 +1997,31 @@ class App(GraphDraw):
             q = p[:-4] + "_raw.csv"
             if os.path.exists(q):
                 p = q
-        try:
-            from .session import replay_raw
-            cfg, songs = replay_raw(p)
-        except Exception as e:
-            messagebox.showerror("기록 불러오기", "불러오지 못했어요: %s" % (e,))
-            return
-        if not songs:
-            messagebox.showinfo("기록 불러오기", "이 기록에는 끝까지 친 곡이 없어요.")
-            return
-        return os.path.basename(p), cfg, songs
+        from .session import replay_raw
+        self._load_busy, res = True, {}
+
+        def work():
+            try:
+                res["r"] = replay_raw(p)
+            except Exception as e:
+                res["err"] = e
+        th = threading.Thread(target=work, daemon=True)
+
+        def wait():
+            if th.is_alive():
+                self.root.after(20, wait)
+                return
+            self._load_busy = False
+            self.set_status(msg="")
+            if "err" in res:
+                messagebox.showerror("기록 불러오기", "불러오지 못했어요: %s" % (res["err"],))
+            elif not res["r"][1]:
+                messagebox.showinfo("기록 불러오기", "이 기록에는 끝까지 친 곡이 없어요.")
+            else:
+                then(os.path.basename(p), *res["r"])
+        self.set_status(msg="기록을 불러오는 중…")
+        th.start()
+        self.root.after(20, wait)
 
     def on_game_calib(self):
         GameCalibDialog(self)
@@ -1902,7 +2105,7 @@ class App(GraphDraw):
         except Exception:
             pass
         try:   # 다른 곳(게임 결과 보정, 보정 적용 등)에서 바뀐 영점 보정값을 칸에 반영 (입력 중이면 건드리지 않음)
-            if self.root.focus_get() is not self.sp_calib:
+            if self.root.focus_get() not in (self.sp_calib, self.sp_calib2):
                 cb = round(float(self.cfg.get("calib_ms", 0.0)), 1)
                 if abs(float(self.var_calib.get()) - cb) > 0.05:
                     self.var_calib.set(cb)
@@ -1951,15 +2154,20 @@ class App(GraphDraw):
         if playing:
             self.ses.trust = None                       # 앞 곡 것
         self._cfg(self.lbl_trust, text=self.ses.trust or "")
+        if self.ses.trust and not self.lbl_trust.winfo_manager():
+            self.lbl_trust.pack(fill="x", pady=(8, 0))
+        elif not self.ses.trust and not playing:
+            self.lbl_trust.pack_forget()
         if playing:
             for k in ("song", "all"):
                 self._cfg(big["rec_" + k], text="-")
             self._cfg(self.lbl_rec, text="치는 중이에요. 결과 화면이 나오면 계산해요.")
+            self._show_rec(None)
             return
         cb = float(self.cfg.get("calib_ms", 0.0))
         zs = self.ses.zero_status()
         self._cfg(self.lbl_zero, text="영점 %+.1f · %s" % (cb, zs.replace("영점 ", "")),
-                  fg="#6fd08c" if zs.startswith("영점 맞춤") else DIM)
+                  fg=pal.GREEN if zs.startswith("영점 맞춤") else pal.DIM)
         self._cfg(self.lbl_zero2, text=zs)
         if bool(self.cfg.get("geometry")) == self._hello_on:      # 영역 보정 전에만 '처음이세요?'
             self._hello_on = not self._hello_on
@@ -1968,13 +2176,14 @@ class App(GraphDraw):
             else:
                 self.hello.pack_forget()
         if not o.get("n"):
-            self._cfg(self.lbl_line, text="아직 기록이 없어요", fg=DIM, font=(FONT, 16, "bold"))
+            self._cfg(self.lbl_line, text="아직 기록이 없어요", fg=pal.DIM, font=(FONT, 16, "bold"))
             for w in (self.lbl_side, self.lbl_spread, self.lbl_margin, self.lbl_sync):
                 self._cfg(w, text="")
             for k in ("song", "all"):
                 self._cfg(big["rec_" + k], text="-")
                 self._cfg(big["rec_%s_n" % k], text="이 곡만 보면" if k == "song" else "모은 기록 전체")
             self._cfg(self.lbl_rec, text="곡을 결과 화면까지 치면 여기에 나와요.")
+            self._show_rec(None)
             if self._line_v is not None:
                 self._line_v = None
                 self._draw_line()
@@ -1983,9 +2192,9 @@ class App(GraphDraw):
             return
         mj = o["median_j"]                 # 판정 기준 중심 (보정값 포함)
         self._cfg(self.lbl_line, text="%s ms" % fmt_ms(mj), font=(FONT, 30, "bold"),
-                  fg=EARLY if mj < -2 else LATE if mj > 2 else FG)
+                  fg=pal.EARLY if mj < -2 else pal.LATE if mj > 2 else pal.FG)
         self._cfg(self.lbl_side, text="빠르게 쳐요" if mj < -2 else "늦게 쳐요" if mj > 2 else "딱 맞아요",
-                  fg=EARLY if mj < -2 else LATE if mj > 2 else "#6fd08c")
+                  fg=pal.EARLY if mj < -2 else pal.LATE if mj > 2 else pal.GREEN)
         self._cfg(self.lbl_spread, text="흔들림 ±%.1f ms" % o["robust_std"])
         lv = (round(mj, 1), round(o["robust_std"], 1), win)
         if self._line_v is None or lv != self._line_k:
@@ -2002,11 +2211,14 @@ class App(GraphDraw):
             self._cfg(big["rec_" + k], text="%+d" % rec_of(oo)[0] if oo else "-")
             self._cfg(big["rec_%s_n" % k], text=nm + (" · 예상 %.2f%%" % oo.get("rate_best", 0.0) if oo else ""))
         v, d = rec_of(o)
-        if d == 0:
-            tx = "지금 설정이 가장 좋아요. 그대로 두면 돼요. (예상 %.2f%%)" % o.get("rate_now", 0.0)
+        near = abs(d) <= 2                 # 판정선의 '딱 맞아요'와 같은 기준
+        self._show_rec(None if near else ("judge" if eye else "out", v))
+        if near:
+            tx = "지금 설정이 잘 맞아요. 그대로 두면 돼요. (예상 %.2f%%)" % o.get("rate_now", 0.0)
         elif eye:
-            tx = "게임과 디맥냥이의 판정 타이밍을 둘 다 %+d로 바꾸면 예상 %.2f%% → %.2f%%" % (
-                v, o.get("rate_now", 0.0), o.get("rate_best", 0.0))
+            tx = "게임과 디맥냥이의 판정 타이밍을 둘 다 %+d로 바꾸면 내 평균이 가운데로 와요" % v
+            if o.get("rate_best", 0.0) - o.get("rate_now", 0.0) >= 0.01:
+                tx += " (예상 %.2f%% → %.2f%%)" % (o.get("rate_now", 0.0), o.get("rate_best", 0.0))
         else:
             tx = "게임과 디맥냥이의 출력 타이밍을 둘 다 %+d로 바꾸면 돼요 (판정 타이밍 %+d %s %d)" % (
                 v, js, "+" if v - js >= 0 else "−", abs(v - js))
@@ -2055,10 +2267,15 @@ class App(GraphDraw):
                         t += " · 변속 %d회 (%.2f~%.2f)" % (nv, vr[0], vr[1])
                 except Exception:
                     pass
-        self._cfg(self.lbl_dot, fg=LATE if bad and not no_geo else OKC if warn or bad else
-                  "#4fc07a" if st["fps"] > 0 else "#555b66")
+        self._cfg(self.lbl_dot, fg=pal.LATE if bad and not no_geo else pal.WARN if warn or bad else
+                  pal.GREEN if st["fps"] > 0 else pal.OFF)
         self._cfg(self.lbl_status, text=t)
-        self._cfg(self.lbl_msg, text="\n".join(x for x in (("⚠ " + warn) if warn else "", st["msg"]) if x))
+        tx = "\n".join(x for x in (("⚠ " + warn) if warn else "", st["msg"]) if x)
+        self._cfg(self.lbl_msg, text=tx)
+        if tx and not self.lbl_msg.winfo_manager():
+            self.lbl_msg.pack(fill="x", padx=16, pady=(7, 8))
+        elif not tx and self.lbl_msg.winfo_manager() and not self.ses.in_song():     # 치는 중에는 화면을 들썩이지 않음
+            self.lbl_msg.pack_forget()
 
     def on_graph(self):
         self.cfg["graph"] = self.graph_var.get()
@@ -2089,8 +2306,16 @@ class App(GraphDraw):
         self._set_all_view(two)
         H = self._t_graph.winfo_height()
         if H > 200:                      # 창 높이에 맞춰 그래프 키우기 (같이 보기면 둘이 나눠 가짐)
-            room = H - 90 - (int(self.cv_pat["height"]) if g == GRAPH_NAMES[G_FLOW_PAT] else 0)
-            self._cv_base_h = max(120, min(300, room // 2 if two else int(room * 0.45)))
+            room = H - 90
+            if g == GRAPH_NAMES[G_FLOW_PAT]:   # 패턴 분류가 다 보이게 먼저 자리를 주고, 남은 곳을 곡 흐름과 밀도가 6:4로
+                n = len(self._pattern_rows() or ())
+                self._pat_room = min(26 + n * self.BAND_ROW_BIG, max(26 + n * self.BAND_ROW_H, room - 190)) if n else 34
+                rest = room - self._pat_room
+                self._cv_base_h = max(110, min(220, rest * 6 // 10))
+                self._cv_den_h = max(80, min(130, rest * 4 // 10))
+            else:
+                self._pat_room = None
+                self._cv_base_h = max(120, min(300, room // 2 if two else int(room * 0.45)))
             if not two and int(self.cv["height"]) != self._cv_base_h:
                 self.cv.configure(height=self._cv_base_h)
         # 기록·설정·그래프 종류·창 크기가 그대로면 다시 그리지 않음 (통계는 바뀌면 새 dict라 hist도 새 것)
@@ -2098,7 +2323,8 @@ class App(GraphDraw):
         key = (g, id(hist), win, id(getattr(self.ses, "coach_last", None)), self.cv.winfo_width(), self.cv.winfo_height(), self.cv2.winfo_width(),
                self.cv2.winfo_height(), c.get("judge_setting_ms"), c.get("calib_ms"), c.get("fs_ms"),
                c.get("output_setting_ms"), c.get("measure"), len(self.ses.results), self.ses.song_end,
-               len(self.ses.past), self.ses.active_mode(), self._t_graph.winfo_height(), getattr(self, "_cv_base_h", 0))
+               len(self.ses.past), self.ses.active_mode(), self._t_graph.winfo_height(), getattr(self, "_cv_base_h", 0),
+               getattr(self, "_cv_den_h", 0), getattr(self, "_pat_room", 0))
         if key == self._graph_key and hist is self._graph_ref:
             return
         self._graph_key, self._graph_ref = key, hist
@@ -2151,32 +2377,33 @@ class KeyDialog:
         self.app = app
         top = self.top = tk.Toplevel(app.root)
         top.title("키 설정")
-        top.configure(bg=BG)
+        top.configure(bg=pal.BG)
+        look.window(top)
         top.attributes("-topmost", True)
-        f = tk.Frame(top, bg=BG)
+        f = tk.Frame(top, bg=pal.BG)
         f.pack(fill="x", padx=10, pady=8)
-        tk.Label(f, text="모드", bg=BG, fg=FG, font=(FONT, 10)).pack(side="left")
+        tk.Label(f, text="모드", bg=pal.BG, fg=pal.FG, font=(FONT, 10)).pack(side="left")
         self.var_m = tk.StringVar(value=(app.ses.active_mode() or "8B"))
         cb = ttk.Combobox(f, textvariable=self.var_m, values=C.MODES, width=5, state="readonly")
         cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", lambda e: self.draw())
         tk.Label(f, text="'추가'를 누르고 원하는 키를 누르세요. 한 레인에 키 여러 개 가능.",
-                 bg=BG, fg=DIM, font=(FONT, 9)).pack(side="left", padx=6)
+                 bg=pal.BG, fg=pal.DIM, font=(FONT, 9)).pack(side="left", padx=6)
         # 방금 누른 키 + 차례로 지정 (v0.6.2): 내 키가 무엇으로 잡히는지 바로 보고, 레인 순서대로 한 번에 지정
-        f2 = tk.Frame(top, bg=BG)
+        f2 = tk.Frame(top, bg=pal.BG)
         f2.pack(fill="x", padx=10, pady=(0, 6))
-        self.lbl_last = tk.Label(f2, text="방금 누른 키: (아무 키나 눌러 보세요)", bg="#262a35", fg=OKC,
+        self.lbl_last = tk.Label(f2, text="방금 누른 키: (아무 키나 눌러 보세요)", bg=pal.BTN, fg=pal.OKC,
                                  font=(FONT, 10, "bold"), width=28, anchor="w")
         self.lbl_last.pack(side="left")
-        self.btn_seq = tk.Button(f2, text="레인 순서대로 지정", command=self.seq_start, bg="#262a35", fg=FG,
+        self.btn_seq = Btn(f2, text="레인 순서대로 지정", command=self.seq_start, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9))
         self.btn_seq.pack(side="left", padx=6)
-        self.lbl_seq = tk.Label(f2, text="", bg=BG, fg=OKC, font=(FONT, 10, "bold"))
+        self.lbl_seq = tk.Label(f2, text="", bg=pal.BG, fg=pal.OKC, font=(FONT, 10, "bold"))
         self.lbl_seq.pack(side="left", padx=4)
         self.seq = None
         app.key_watch = self.on_any_key
         top.protocol("WM_DELETE_WINDOW", self.close)
-        self.body = tk.Frame(top, bg=BG)
+        self.body = tk.Frame(top, bg=pal.BG)
         self.body.pack(fill="both", padx=10, pady=(0, 10))
         self.draw()
 
@@ -2239,26 +2466,26 @@ class KeyDialog:
             keys = mc["keymap"].get(ch, [])
             if isinstance(keys, str):
                 keys = [keys]
-            tk.Label(self.body, text=C.CH_LABEL[ch], bg=BG, fg=FG, font=(FONT, 10), width=11,
+            tk.Label(self.body, text=C.CH_LABEL[ch], bg=pal.BG, fg=pal.FG, font=(FONT, 10), width=11,
                      anchor="w").grid(row=i, column=0, sticky="w", pady=2)
-            lab = tk.Label(self.body, text=" / ".join(key_name(k) for k in keys) or "(없음)", bg="#262a35",
-                           fg=FG, font=(FONT, 10), width=16, anchor="w")
+            lab = tk.Label(self.body, text=" / ".join(key_name(k) for k in keys) or "(없음)", bg=pal.BTN,
+                           fg=pal.FG, font=(FONT, 10), width=16, anchor="w")
             lab.grid(row=i, column=1, padx=4)
-            tk.Button(self.body, text="추가", command=lambda ch=ch, lab=lab: self.listen(m, ch, lab),
-                      bg="#262a35", fg=FG, relief="flat", font=(FONT, 9)).grid(row=i, column=2, padx=2)
-            tk.Button(self.body, text="지우기", command=lambda ch=ch: self.clear(m, ch),
-                      bg="#262a35", fg=FG, relief="flat", font=(FONT, 9)).grid(row=i, column=3, padx=2)
+            Btn(self.body, text="추가", command=lambda ch=ch, lab=lab: self.listen(m, ch, lab),
+                      bg=pal.BTN, fg=pal.FG, relief="flat", font=(FONT, 9)).grid(row=i, column=2, padx=2)
+            Btn(self.body, text="지우기", command=lambda ch=ch: self.clear(m, ch),
+                      bg=pal.BTN, fg=pal.FG, relief="flat", font=(FONT, 9)).grid(row=i, column=3, padx=2)
             gv = tk.StringVar(value=mc["groups"].get(ch, ""))
-            e = tk.Entry(self.body, textvariable=gv, width=8, bg="#262a35", fg=FG, insertbackground=FG,
+            e = tk.Entry(self.body, textvariable=gv, width=8, bg=pal.BTN, fg=pal.FG, insertbackground=pal.FG,
                          relief="flat", font=(FONT, 10), justify="center")
             e.grid(row=i, column=4, padx=4)
             e.bind("<FocusOut>", lambda ev, ch=ch, gv=gv: self.set_group(m, ch, gv.get()))
             e.bind("<Return>", lambda ev, ch=ch, gv=gv: self.set_group(m, ch, gv.get()))
-        tk.Label(self.body, text="오른쪽 칸 = 손 그룹 이름(통계 묶음)", bg=BG, fg=DIM,
+        tk.Label(self.body, text="오른쪽 칸 = 손 그룹 이름(통계 묶음)", bg=pal.BG, fg=pal.DIM,
                  font=(FONT, 9)).grid(row=99, column=0, columnspan=5, sticky="w", pady=(6, 0))
 
     def listen(self, m, ch, lab):
-        lab.configure(text="키를 누르세요…", fg=OKC)
+        lab.configure(text="키를 누르세요…", fg=pal.OKC)
 
         def done(kid):
             km = self.app.cfg["modes"][m]["keymap"]
@@ -2296,13 +2523,14 @@ class GameCalibDialog:
         self.app = app
         top = self.top = tk.Toplevel(app.root)
         top.title("영점 보정 (결과 화면)")
-        top.configure(bg=BG)
+        top.configure(bg=pal.BG)
+        look.window(top)
         top.attributes("-topmost", True)
         msg = ("곡을 끝까지 치고 결과 화면이 뜨면 분석기가 MAX 100%~BREAK 숫자를 자동으로 읽어 여기에 모아요.\n"
                "3곡 이상 모이면, 곡마다 '게임의 100% 아닌 개수'와 '분석기의 범위 밖 개수'가 가장 잘 맞는\n"
                "영점 보정값과 그 범위를 계산해요 (100% 범위 ±41.67 ms, 경계 근처 노트가 많은 어려운 곡일수록 정확).\n"
                "더블클릭: 그 곡을 계산에서 빼기/넣기 · 모은 곡은 분석기를 껐다 켜도 남아요.")
-        tk.Label(top, text=msg, bg=BG, fg=FG, font=(FONT, 10), justify="left").pack(padx=12, pady=(10, 6), anchor="w")
+        tk.Label(top, text=msg, bg=pal.BG, fg=pal.FG, font=(FONT, 10), justify="left").pack(padx=12, pady=(10, 6), anchor="w")
         cols = ("when", "mode", "n", "game", "brk", "now", "rec", "use")
         tv = self.tv = ttk.Treeview(top, columns=cols, show="headings", height=9)
         for c, t, w in zip(cols, ("시각", "모드", "노트", "게임 100%아님(래더=점수)", "BREAK", "분석기(지금)", "분석기(추천)", "계산"),
@@ -2311,10 +2539,10 @@ class GameCalibDialog:
             tv.column(c, width=w, anchor="center")
         tv.pack(padx=12, pady=4, fill="x")
         tv.bind("<Double-1>", self.toggle)
-        self.res = tk.Label(top, text="", bg=BG, fg=OKC, font=(FONT, 11, "bold"), justify="left")
+        self.res = tk.Label(top, text="", bg=pal.BG, fg=pal.OKC, font=(FONT, 11, "bold"), justify="left")
         self.res.pack(padx=12, pady=4, anchor="w")
         # 그룹별 (버튼 모드 × 게임 모드): 루머 확인용
-        self.grp = tk.Label(top, text="", bg=BG, fg=FG, font=(FONT, 9), justify="left")
+        self.grp = tk.Label(top, text="", bg=pal.BG, fg=pal.FG, font=(FONT, 9), justify="left")
         self.grp.pack(padx=12, pady=(0, 4), anchor="w")
         # 영점을 바꾼 이력 (v0.6.2): 언제 얼마로 바꿨는지, 그때 화면 환경
         hist = (app.cfg.get("zero_hist") or [])[-5:]
@@ -2322,24 +2550,26 @@ class GameCalibDialog:
             tk.Label(top, text="영점 바꾼 기록 (최근 %d개):\n" % len(hist) + "\n".join(
                 "  %s  %s  %+.1f → %+.1f ms  (%s%s)" % (h["when"], h["label"], h["from"], h["to"], h["how"],
                                                        (", " + h["env"]) if h.get("env") else "")
-                for h in reversed(hist)), bg=BG, fg=DIM, font=(FONT, 9), justify="left").pack(padx=12, anchor="w")
+                for h in reversed(hist)), bg=pal.BG, fg=pal.DIM, font=(FONT, 9), justify="left").pack(padx=12, anchor="w")
         tk.Label(top, text="버튼별로 영점을 따로 쓰려면 메인 창 [판정·영점] 탭의 '버튼별 영점 따로'에서 체크하세요. "
                            "[프리셋 사용]이면 게임 모드마다 영점도 따로 기억해요.",
-                 bg=BG, fg=DIM, font=(FONT, 9)).pack(padx=12, anchor="w")
-        b = tk.Frame(top, bg=BG)
+                 bg=pal.BG, fg=pal.DIM, font=(FONT, 9)).pack(padx=12, anchor="w")
+        b = tk.Frame(top, bg=pal.BG)
         b.pack(padx=12, pady=(2, 4), anchor="w")
         for t, c in (("추천값 적용", self.apply), ("모은 곡 비우기", self.forget), ("보정 해제(0)", self.clear),
                      ("닫기", top.destroy)):
-            tk.Button(b, text=t, command=c, bg="#262a35", fg=FG, relief="flat", font=(FONT, 9),
+            Btn(b, text=t, command=c, bg=pal.BTN, fg=pal.FG, relief="flat", font=(FONT, 9),
                       padx=8).pack(side="left", padx=3)
-        f = tk.Frame(top, bg=BG)
+        f = tk.Frame(top, bg=pal.BG)
         f.pack(padx=12, pady=(2, 10), anchor="w")
-        tk.Label(f, text="결과 화면을 못 읽었을 때: 방금 곡의 100% 아닌 개수(90%~1% 합, BREAK 제외)", bg=BG, fg=DIM,
+        tk.Label(f, text="결과 화면을 못 읽었을 때: 방금 곡의 100% 아닌 개수(90%~1% 합, BREAK 제외)", bg=pal.BG, fg=pal.DIM,
                  font=(FONT, 9)).pack(side="left")
         self.vn = tk.IntVar(value=0)
-        tk.Spinbox(f, from_=0, to=999, width=5, textvariable=self.vn, font=(FONT, 9), justify="center").pack(side="left", padx=4)
+        tk.Spinbox(f, from_=0, to=999, width=5, textvariable=self.vn, font=(FONT, 9), justify="center",
+                   bg=pal.FIELD, fg=pal.FG, buttonbackground=pal.FIELD, insertbackground=pal.FG, relief="flat", buttonuprelief="flat",
+                   buttondownrelief="flat", highlightthickness=1, highlightbackground=pal.LINE, highlightcolor=pal.OKC).pack(side="left", padx=4)
         numeric_only(f)
-        tk.Button(f, text="직접 추가", command=self.manual, bg="#262a35", fg=FG, relief="flat", font=(FONT, 9),
+        Btn(f, text="직접 추가", command=self.manual, bg=pal.BTN, fg=pal.FG, relief="flat", font=(FONT, 9),
                   padx=6).pack(side="left")
         self._show()
 
@@ -2414,8 +2644,8 @@ class GameCalibDialog:
             return
         r = self.app.ses.results[int(sel[0])]
         r["use"] = not r.get("use", True)
-        from .session import save_results
-        save_results(self.app.ses.results)
+        from .session import save_results_later
+        save_results_later(self.app.ses.results)
         self.app.ses.update_zero()
         self._show()
 
@@ -2451,9 +2681,9 @@ class GameCalibDialog:
         self._show("추가했어요." if rec else "방금 친 곡 기록이 없어요 (노트 100개 이상인 곡을 끝까지 쳐주세요).")
 
     def forget(self):
-        from .session import save_results
+        from .session import save_results_later
         self.app.ses.results = []
-        save_results([])
+        save_results_later([])
         self.app.ses.update_zero()
         self._show("모은 곡을 비웠어요.")
 
@@ -2469,13 +2699,15 @@ class RecordViewer(GraphDraw):
         from .session import SongView
         self.app, self.cfg, self.songs, self.name = app, cfg, songs, name
         self.views = [SongView(sg, cfg) for sg in songs]
+        self._making = []                    # 패턴 띠를 계산하고 있는(한) 곡들
         self.label_prefix = "불러온 곡"
         top = self.top = tk.Toplevel(app.root)
         top.title("기록 보기 - " + name)
-        top.configure(bg=BG)
-        f = tk.Frame(top, bg=BG)
+        top.configure(bg=pal.BG)
+        look.window(top)
+        f = tk.Frame(top, bg=pal.BG)
         f.pack(fill="x", padx=8, pady=(8, 2))
-        tk.Label(f, text="곡", bg=BG, fg=DIM, font=(FONT, 9)).pack(side="left")
+        tk.Label(f, text="곡", bg=pal.BG, fg=pal.DIM, font=(FONT, 9)).pack(side="left")
         self.song_names = []
         for i, sg in enumerate(songs):
             d = (sg["end"] - sg["start"]) / 1000.0
@@ -2486,34 +2718,34 @@ class RecordViewer(GraphDraw):
         cb = ttk.Combobox(f, textvariable=self.song_var, values=self.song_names, state="readonly", width=48, font=(FONT, 9))
         cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", lambda e: self.draw())
-        f2 = tk.Frame(top, bg=BG)
+        f2 = tk.Frame(top, bg=pal.BG)
         f2.pack(fill="x", padx=8, pady=2)
-        tk.Label(f2, text="그래프", bg=BG, fg=DIM, font=(FONT, 9)).pack(side="left")
+        tk.Label(f2, text="그래프", bg=pal.BG, fg=pal.DIM, font=(FONT, 9)).pack(side="left")
         self.graph_names = app.graph_names
         self.graph_var = tk.StringVar(value=self.graph_names[4])     # 기본 = 곡 흐름 + 밀도
-        cg = ttk.Combobox(f2, textvariable=self.graph_var, values=self.graph_names, state="readonly", width=30, font=(FONT, 9))
+        cg = ttk.Combobox(f2, textvariable=self.graph_var, values=self.graph_names, state="readonly", width=44, font=(FONT, 9))
         cg.pack(side="left", padx=6)
         cg.bind("<<ComboboxSelected>>", lambda e: self.draw())
-        self.lbl = tk.Label(top, text="", bg=BG, fg=FG, font=(FONT, 10), anchor="nw", justify="left",
-                            width=1, height=2, wraplength=600)
+        self.lbl = tk.Label(top, text="", bg=pal.BG, fg=pal.FG, font=(FONT, 10), anchor="nw", justify="left",
+                            width=1, height=2, wraplength=550)
         self.lbl.pack(fill="x", padx=8, pady=2)
         # 판정선 추천 (저장된 기록만으로: 그때 설정 기준 예상 점수 / 판정 타이밍을 바꾸면)
-        self.lbl_rec = tk.Label(top, text="", bg=BG, fg=OKC, font=(FONT, 10, "bold"), anchor="nw", justify="left",
-                                width=1, height=2, wraplength=600)
+        self.lbl_rec = tk.Label(top, text="", bg=pal.BG, fg=pal.OKC, font=(FONT, 10, "bold"), anchor="nw", justify="left",
+                                width=1, height=2, wraplength=550)
         self.lbl_rec.pack(fill="x", padx=8, pady=(0, 2))
         self._rec_all = None
-        self.cvs = [tk.Canvas(top, width=560, height=150, bg="#101217", highlightthickness=0) for _ in range(2)]
+        self.cvs = [tk.Canvas(top, width=560, height=150, bg=pal.FIELD, highlightthickness=0) for _ in range(2)]
         for c in self.cvs:
             c.pack(fill="x", padx=8, pady=2)
-        self.cv_pat = tk.Canvas(top, width=560, height=40, bg="#101217", highlightthickness=0)
+        self.cv_pat = tk.Canvas(top, width=560, height=40, bg=pal.FIELD, highlightthickness=0)
         self.cv_pat.pack(fill="x", padx=8, pady=(0, 2))
-        fb = tk.Frame(top, bg=BG)
+        fb = tk.Frame(top, bg=pal.BG)
         fb.pack(fill="x", padx=8, pady=(2, 8))
-        tk.Button(fb, text="닫기", command=top.destroy, bg="#262a35", fg=FG, relief="flat",
+        Btn(fb, text="닫기", command=top.destroy, bg=pal.BTN, fg=pal.FG, relief="flat",
                   font=(FONT, 9), padx=8).pack(side="right")
-        tk.Button(fb, text="이 곡 오답노트", command=self.on_coach, bg="#262a35", fg=FG, relief="flat",
+        Btn(fb, text="이 곡 오답노트", command=self.on_coach, bg=pal.BTN, fg=pal.FG, relief="flat",
                   font=(FONT, 9), padx=8).pack(side="right", padx=4)
-        tk.Button(fb, text="이 곡 리플레이", command=self.on_replay, bg="#262a35", fg=FG, relief="flat",
+        Btn(fb, text="이 곡 리플레이", command=self.on_replay, bg=pal.BTN, fg=pal.FG, relief="flat",
                   font=(FONT, 9), padx=8).pack(side="right")
         top.after(80, self.draw)
 
@@ -2544,18 +2776,32 @@ class RecordViewer(GraphDraw):
         from . import replay
         i = self.song_names.index(self.song_var.get()) if self.song_var.get() in self.song_names else len(self.songs) - 1
         nm = self.name.replace("_raw.csv", "")
-        return replay.open_song(self.app, self.songs[i], self.cfg, nm + (" (%d번째 곡)" % (i + 1) if len(self.songs) > 1 else ""))
+        return replay.open_song(self.app, self.songs[i], self.cfg, nm + (" (%d번째 곡)" % (i + 1) if len(self.songs) > 1 else ""),
+                                self.views[i].report)
 
     def on_coach(self):
-        from . import coach
         i = self.song_names.index(self.song_var.get()) if self.song_var.get() in self.song_names else len(self.songs) - 1
-        sg = self.songs[i]
-        try:
-            rep = coach.from_song(sg, self.cfg)
-        except Exception as ex:
-            messagebox.showerror("오답노트", "분석하지 못했어요: %r" % (ex,))
-            return
-        CoachWindow(self.app, rep=rep, cfg=self.cfg, title="불러온 곡 %d" % (i + 1))
+        CoachWindow(self.app, make=self.views[i].report, cfg=self.cfg, title="불러온 곡 %d" % (i + 1))
+
+    def _pattern_rows(self):
+        """패턴 띠: 처음 볼 때만 따로 계산하고, 다 되면 다시 그린다"""
+        v = self.ses
+        if hasattr(v, "_bands"):
+            return v.pattern_bands()
+        if v not in self._making:
+            self._making.append(v)
+            th = threading.Thread(target=v.pattern_bands, daemon=True)
+
+            def wait():
+                if not self.top.winfo_exists():
+                    return
+                if th.is_alive():
+                    self.top.after(30, wait)
+                elif self.ses is v:
+                    self.draw()
+            th.start()
+            self.top.after(30, wait)
+        return None
 
     def draw(self):
         from .analysis import histogram
@@ -2599,7 +2845,8 @@ class RecordViewer(GraphDraw):
             dur = self.ses.flow_points()[1]
             ok = (ip == 1 and self._draw_patterns(self.cv_pat, dur, win)) or \
                  (ip == G_FLOW_PAT and self._draw_patterns(self.cv_pat, dur, win, title=True,
-                                                          empty_msg="이 기록은 패턴 분류를 만들 수 없어요"))
+                                                          empty_msg="이 기록은 패턴 분류를 만들 수 없어요" if hasattr(self.ses, "_bands")
+                                                          else "패턴 분류를 만드는 중…"))
             if not ok:
                 self.cv_pat.delete("all")
                 self.cv_pat.configure(height=1)
@@ -2610,80 +2857,93 @@ class RecordViewer(GraphDraw):
 class CoachWindow:
     """오답노트 창: 어디서 · 무엇이 틀렸나 · 부족한 점 · 이렇게 고치기 · 다음 목표"""
 
-    def __init__(self, app, rep=None, cfg=None, title=None):
+    def __init__(self, app, make=None, cfg=None, title=None):
+        """make: 보고서를 만드는 함수 (없으면 측정 중인 세션의 마지막 곡). 계산은 별도 스레드에서 해서 창이 멈추지 않는다"""
         from . import coach
         self.app = app
         self.coach = coach
         self.cfg = cfg or app.cfg
-        rev = trend = pool = None
-        if rep is None:                      # 측정 중인 세션의 마지막 곡
-            ses = app.ses
-            try:
-                rep, st = coach.from_session(ses)
-            except Exception as ex:
-                rep, st = None, None
-                messagebox.showerror("오답노트", "분석하지 못했어요: %r" % (ex,))
-            adv = coach.advise(rep, self.cfg) if rep else []
-            if rep:
-                hist = getattr(ses, "coach_hist", None)
-                if hist is None:
-                    hist = ses.coach_hist = coach.load_history()
-                prev = None
-                for h in reversed(hist):
-                    if h.get("mode") == rep["mode"] and (st is None or h.get("start") is None
-                                                          or abs(h["start"] - st) >= 3000.0):
-                        prev = h
-                        break
-                coach.record(hist, rep, adv, judge=ses.judge_kind(), start_t=st)
-                coach.save_history(hist)
-                rev = coach.review(prev, rep, adv) if prev else None
-                trend, _ = coach.trend_advice(hist, rep["mode"])
-                pool = coach.pooled(hist, rep["mode"])
-            title = title or "방금 친 곡"
-        else:
-            adv = coach.advise(rep, self.cfg)
-            title = title or "불러온 곡"
-        self.lines = coach.report_text(rep, adv, self.cfg, trend=trend, title=title, rev=rev, pool=pool)
+        self.make = make
+        title = title or ("방금 친 곡" if make is None else "불러온 곡")
+        self.lines = [("p", "오답노트를 만들고 있어요…")]
+        self._got = None                     # 계산이 끝나면 보여 줄 글
 
         top = self.top = tk.Toplevel(app.root)
         top.title("오답노트 - " + title)
-        top.configure(bg=BG)
+        top.configure(bg=pal.BG)
+        look.window(top)
         top.geometry("680x760")
-        fr = tk.Frame(top, bg=BG)
+        fr = tk.Frame(top, bg=pal.BG)
         fr.pack(fill="both", expand=True, padx=8, pady=(8, 2))
-        sb = tk.Scrollbar(fr)
+        sb = ttk.Scrollbar(fr, style="Dm.Vertical.TScrollbar")
         sb.pack(side="right", fill="y")
-        tx = self.tx = tk.Text(fr, bg="#101217", fg=FG, wrap="word", relief="flat", padx=12, pady=10,
+        tx = self.tx = tk.Text(fr, bg=pal.FIELD, fg=pal.FG, wrap="word", relief="flat", padx=12, pady=10,
                                yscrollcommand=sb.set, font=(FONT, 10), spacing2=2, cursor="arrow")
         tx.pack(side="left", fill="both", expand=True)
         sb.config(command=tx.yview)
-        tx.tag_configure("h", font=(FONT, 12, "bold"), foreground=OKC, spacing1=14, spacing3=4)
-        tx.tag_configure("t", font=(FONT, 11, "bold"), foreground=FG, spacing1=10, spacing3=2)
-        tx.tag_configure("p", font=(FONT, 10), foreground=FG, lmargin1=4, lmargin2=4)
-        tx.tag_configure("dim", font=(FONT, 9), foreground=DIM, lmargin1=4, lmargin2=4, spacing3=2)
-        tx.tag_configure("k", font=(FONT, 10), foreground=FG, tabs=(118,), lmargin1=8, lmargin2=126)
-        tx.tag_configure("klab", font=(FONT, 9, "bold"), foreground="#9ec3ff")
-        tx.tag_configure("row", font=(FONT, 9), foreground=FG, tabs=(190, 240, 300, 360, 470), lmargin1=8)
-        tx.tag_configure("rowh", font=(FONT, 9, "bold"), foreground=DIM, tabs=(190, 240, 300, 360, 470), lmargin1=8)
-        fb = tk.Frame(top, bg=BG)
+        tx.tag_configure("h", font=(FONT, 12, "bold"), foreground=pal.OKC, spacing1=14, spacing3=4)
+        tx.tag_configure("t", font=(FONT, 11, "bold"), foreground=pal.FG, spacing1=10, spacing3=2)
+        tx.tag_configure("p", font=(FONT, 10), foreground=pal.FG, lmargin1=4, lmargin2=4)
+        tx.tag_configure("dim", font=(FONT, 9), foreground=pal.DIM, lmargin1=4, lmargin2=4, spacing3=2)
+        tx.tag_configure("k", font=(FONT, 10), foreground=pal.FG, tabs=(118,), lmargin1=8, lmargin2=126)
+        tx.tag_configure("klab", font=(FONT, 9, "bold"), foreground=pal.KEY)
+        tx.tag_configure("row", font=(FONT, 9), foreground=pal.FG, tabs=(190, 240, 300, 360, 470), lmargin1=8)
+        tx.tag_configure("rowh", font=(FONT, 9, "bold"), foreground=pal.DIM, tabs=(190, 240, 300, 360, 470), lmargin1=8)
+        fb = tk.Frame(top, bg=pal.BG)
         fb.pack(fill="x", padx=8, pady=(2, 8))
-        tk.Button(fb, text="닫기", command=top.destroy, bg="#262a35", fg=FG, relief="flat",
+        Btn(fb, text="닫기", command=top.destroy, bg=pal.BTN, fg=pal.FG, relief="flat",
                   font=(FONT, 9), padx=8).pack(side="right")
-        self.btn_src = tk.Button(fb, text="근거 자료 보기", command=self.toggle_src, bg="#262a35", fg=FG,
+        self.btn_src = Btn(fb, text="근거 자료 보기", command=self.toggle_src, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9), padx=8)
         self.btn_src.pack(side="right", padx=4)
-        tk.Label(fb, text="플레이 중에는 계산하지 않아요 (곡이 끝난 뒤에만)", bg=BG, fg=DIM,
+        self.btn_tip = Btn(fb, text="리듬게임 팁 펼치기", command=self.toggle_tips, bg=pal.BTN, fg=pal.FG,
+                                 relief="flat", font=(FONT, 9), padx=8)
+        self.btn_tip.pack(side="right")
+        tk.Label(fb, text="플레이 중에는 계산하지 않아요 (곡이 끝난 뒤에만)", bg=pal.BG, fg=pal.DIM,
                  font=(FONT, 8)).pack(side="left")
-        self.src_on = False
+        self.src_on = self.tips_on = False   # 근거 자료를 보는 중 / 오답노트 끝에 팁을 펼침
         self.render(self.lines)
+        threading.Thread(target=self._work, args=(title,), daemon=True).start()
+        self._wait()
 
-    def render(self, lines):
+    def _work(self, title):
+        """보고서를 만들어 글로 (별도 스레드: 여기서 화면을 건드리지 않음)"""
+        coach, rev, trend, pool = self.coach, None, None, None
+        try:
+            if self.make is not None:
+                rep = self.make()
+                adv = coach.advise(rep, self.cfg) if rep else []
+            else:
+                ses = self.app.ses
+                rep, adv, prev, _ = ses.coach_make()
+                if rep:
+                    rev = coach.review(prev, rep, adv) if prev else None
+                    trend, _ = coach.trend_advice(ses.coach_hist, rep["mode"])
+                    pool = coach.pooled(ses.coach_hist, rep["mode"])
+            self._got = coach.report_text(rep, adv, self.cfg, trend=trend, title=title, rev=rev, pool=pool)
+        except Exception as ex:
+            C.log_error("오답노트 창")
+            self._got = [("h", "오답노트"), ("p", "분석하지 못했어요: %r" % (ex,))]
+
+    def _wait(self):
+        if not self.top.winfo_exists():
+            return
+        if self._got is None:
+            self.top.after(30, self._wait)
+            return
+        self.lines = self._got
+        self._draw_view()
+
+    def render(self, lines, add=False):
         tx = self.tx
         tx.configure(state="normal")
-        tx.delete("1.0", "end")
+        if not add:
+            tx.delete("1.0", "end")
         first_row = True
         for row in lines:
             st = row[0]
+            if st == "src":                  # 출처는 [근거 자료 보기]에서만
+                continue
             if st == "k":
                 lab, text = row[1], row[2]
                 tx.insert("end", (lab or "") + "\t", ("k", "klab"))
@@ -2697,9 +2957,32 @@ class CoachWindow:
                     first_row = True
                 tx.insert("end", row[1] + "\n", st if st in ("h", "t", "p", "dim") else "p")
         tx.configure(state="disabled")
-        tx.yview_moveto(0)
+        if not add:
+            tx.yview_moveto(0)
 
     def toggle_src(self):
         self.src_on = not self.src_on
+        self._draw_view()
+
+    def toggle_tips(self):
+        """오답노트 끝에 리듬게임 팁을 펼치고 그 자리로 옮긴다. 접으면 보던 자리로"""
+        if self.src_on:                      # 근거 자료를 보던 중이면 오답노트로 돌아가 펼친 채로
+            self.src_on, self.tips_on = False, True
+        else:
+            self.tips_on = not self.tips_on
+            if self.tips_on:
+                self._back = self.tx.index("@0,0")
+        self._draw_view()
+        if not self.tips_on:
+            self.tx.yview(getattr(self, "_back", "1.0"))
+
+    def _draw_view(self):
         self.btn_src.configure(text="오답노트로 돌아가기" if self.src_on else "근거 자료 보기")
-        self.render(self.coach.sources_text() if self.src_on else self.lines)
+        self.btn_tip.configure(text="리듬게임 팁 접기" if self.tips_on and not self.src_on else "리듬게임 팁 펼치기")
+        if self.src_on:
+            return self.render(self.coach.sources_text(self.lines))
+        self.render(self.lines)
+        if self.tips_on:
+            at = self.tx.index("end-1c")
+            self.render(self.coach.tips_text(), add=True)
+            self.tx.yview(at)

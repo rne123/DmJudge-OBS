@@ -71,13 +71,12 @@ DEFAULTS = {
     "match_v": 5,
     "capture_bias_ms": 0.0,      # 캡처 지연 보정(고급)
     "chatter_ms": 25,
-    "recent": 0,                 # 0 = 전체, N = 최근 N개만
     "diag_8b": False,            # [진단용 화면 저장]: 인디케이터가 잘못 본 것 같은 순간의 기어 화면을 dumps 폴더에 저장 (기본 꺼짐)
     "record_save": False,        # [기록 저장]: 곡이 끝나면 결과 화면 PNG + 그 곡 _raw.csv를 자동 저장
     "record_dir": "",            # 비우면 프로그램 폴더의 '기록' 폴더
     "measure": "eye",            # eye(눈판정) / ear(귀판정)
     "focus_only": True,          # 게임 창(DJMAX RESPECT V) 또는 분석기 창이 맨 앞일 때만 키 기록
-    "ui": {"alpha": 0.92, "geometry": ""},     # topmost 기본: 일반판 켜짐 / OBS판 꺼짐 (ui.py)
+    "ui": {"alpha": 0.92, "geometry": "", "theme": "다크 골드", "note_colors": {}},     # topmost 기본: 일반판 켜짐 / OBS판 꺼짐 (ui.py)
     "indicator": {               # 기어 위 EARLY/LATE 인디케이터
         "enabled": True,
         "y_frac": 0.45,          # 판정선에서 위로 플레이 영역 높이의 몇 % 지점
@@ -135,6 +134,25 @@ def app_dir():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+_ERR = {}                    # 이미 남긴 오류 → 횟수
+
+
+def log_error(where, tb=None):
+    """오류를 error_log.txt에 남긴다. 같은 오류는 한 번만(횟수는 셈), 종류도 30개까지만 → 매 ms 나는 오류로 파일이 커지지 않게"""
+    import traceback
+    txt = tb or traceback.format_exc()
+    k = _ERR.get(txt, 0)
+    _ERR[txt] = k + 1
+    if k or len(_ERR) > 30:
+        return False
+    try:
+        with open(os.path.join(app_dir(), "error_log.txt"), "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), where, txt))
+    except Exception:
+        pass
+    return True
+
+
 FILE_MSGS = []               # 파일 문제 알림 (본체가 상태줄에 띄움)
 _FILE_LOCK = threading.RLock()
 
@@ -159,12 +177,18 @@ def load_json(p, ok=lambda d: True):
                 d = json.loads(raw.decode("utf-8-sig"))
                 if not ok(d):
                     raise ValueError("형식이 다름")
-                try:
-                    _replace_with(p + ".bak", raw)
-                except OSError:
-                    pass
+                threading.Thread(target=_keep_copy, args=(p + ".bak", raw)).start()
                 return d
             except ValueError:
+                pass
+        if raw is None:                          # 깨진 게 아니라 다른 프로그램이 잡고 있음: 사본으로 켜고 원래 파일은 건드리지 않음
+            try:
+                with open(p + ".bak", "rb") as f:
+                    d = json.loads(f.read().decode("utf-8-sig"))
+                if ok(d):
+                    FILE_MSGS.append("%s 파일을 다른 프로그램이 쓰고 있어서 지난번 사본으로 켰어요" % nm)
+                    return d
+            except (OSError, ValueError):
                 pass
         # 깨졌거나 끝내 못 읽음: 원본은 지우지 않고 옮겨 둠
         kept = ""
@@ -188,8 +212,27 @@ def load_json(p, ok=lambda d: True):
         return None
 
 
+_BAK_LOCK = threading.Lock()
+
+
+def _keep_copy(p, raw):
+    """멀쩡히 읽은 내용을 사본으로. 디스크에 쓰느라 창이 늦게 뜨지 않게 따로 씀 (daemon이 아니라 바로 꺼도 다 쓰고 끝남)"""
+    with _BAK_LOCK:
+        try:
+            _replace_with(p, raw)
+        except OSError:
+            pass
+
+
 def _replace_with(p, raw):
-    """임시 파일에 다 쓴 뒤 바꿔치기: 저장 도중 꺼져도 예전 파일은 멀쩡하다"""
+    """임시 파일에 다 쓴 뒤 바꿔치기: 저장 도중 꺼져도 예전 파일은 멀쩡하다. 내용이 이미 같으면 쓰지 않는다"""
+    try:
+        if os.path.getsize(p) == len(raw):
+            with open(p, "rb") as f:
+                if f.read() == raw:
+                    return
+    except OSError:
+        pass
     tmp = p + ".tmp"
     with open(tmp, "wb") as f:
         f.write(raw)
@@ -209,7 +252,11 @@ def save_json(p, d, indent=None):
     """사용자 자료 저장. 실패해도 프로그램은 계속 돌고 상태줄로 알린다. 반환: 성공 여부"""
     try:
         with _FILE_LOCK:
-            _replace_with(p, json.dumps(d, ensure_ascii=False, indent=indent).encode("utf-8"))
+            if isinstance(d, list) and indent is None:     # 곡 기록(몇 MB): 하나씩 글로 바꿔야 그동안 창이 안 멈춤 (나온 글은 같음)
+                txt = "[" + ", ".join([json.dumps(x, ensure_ascii=False) for x in d]) + "]"
+            else:
+                txt = json.dumps(d, ensure_ascii=False, indent=indent)
+            _replace_with(p, txt.encode("utf-8"))
         return True
     except Exception as e:
         FILE_MSGS.append("%s 파일을 저장하지 못했어요: %r" % (os.path.basename(p), e))

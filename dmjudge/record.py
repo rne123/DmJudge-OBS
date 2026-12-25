@@ -195,6 +195,19 @@ def ladder_title_img(g, bar_y):
     return cv2.copyMakeBorder(r, 20, 20, 20, 20, cv2.BORDER_REPLICATE)
 
 
+def _best_song(titles, comp, button, diff):
+    """읽은 글자마다 곡 목록과 맞춰 (확실한 곡, 가장 비슷한 후보). 언어·그림마다 읽은 글자 중 가장 잘 맞는 것"""
+    best, cand = None, None
+    for t in titles:
+        b = songs.best(t, comp, button, diff)
+        if b is not None and (best is None or b[1] > best[1]):
+            best = b
+        m = songs.match(t, comp, button, diff, 1)
+        if m and (cand is None or m[0][1] > cand[1]):
+            cand = m[0]
+    return best, cand
+
+
 def identify_ladder(g, button, bar_y, ocr=ocr_windows):
     """래더 대기 화면 → identify와 같은 dict (난이도는 안 읽음)"""
     info = {"diff": None, "title": None, "song": None, "sure": False, "texts": None, "ladder": True}
@@ -204,14 +217,7 @@ def identify_ladder(g, button, bar_y, ocr=ocr_windows):
         return info
     titles = [t for t in res[0] + res[1] if t and t.strip()]
     info["texts"] = (titles, [])
-    best, cand = None, None
-    for t in titles:
-        b = songs.best(t, None, button, None)
-        if b is not None and (best is None or b[1] > best[1]):
-            best = b
-        m = songs.match(t, None, button, None, 1)
-        if m and (cand is None or m[0][1] > cand[1]):
-            cand = m[0]
+    best, cand = _best_song(titles, None, button, None)
     if best is not None:
         info.update(song=best[0], title=best[0]["name"], sure=True)
     elif cand is not None and cand[1] >= 0.5:
@@ -242,14 +248,7 @@ def identify(g, button, ocr=ocr_windows):
             info.update(title="미션_" + max(titles, key=len).strip(), sure=True)
         return info
     comp = max(comps, key=len) if comps else None
-    best, cand = None, None
-    for t in titles:                         # 언어·그림마다 읽은 글자 중 DB와 가장 잘 맞는 것
-        b = songs.best(t, comp, button, diff)
-        if b is not None and (best is None or b[1] > best[1]):
-            best = b
-        m = songs.match(t, comp, button, diff, 1)
-        if m and (cand is None or m[0][1] > cand[1]):
-            cand = m[0]
+    best, cand = _best_song(titles, comp, button, diff)
     if best is not None:
         info.update(song=best[0], title=best[0]["name"], sure=True)
     elif cand is not None and cand[1] >= 0.5:
@@ -287,6 +286,7 @@ def by_jacket(g, d):
             if im is None:
                 continue
             seen.add(p[0])
+            time.sleep(0.02)                     # 다음 곡을 치는 중일 수 있어 천천히 (이름은 급하지 않음)
             if float((a * _jacket(to_1080(im))).mean()) > 0.985:
                 return p[0]
         except Exception:
@@ -300,10 +300,10 @@ def raw_slice(raw, t0, t1, back=True):
     곡 시작 직전의 마지막 'seg'(곡 바뀜)부터, 레인 판별('lanes')이 조각 안에 없으면 직전 것을 앞에 붙인다."""
     if not raw:
         return []
-    ts = [r[0] for r in raw]
-    i0 = bisect.bisect_left(ts, t0)
-    i1 = bisect.bisect_right(ts, t1)
-    lo = bisect.bisect_left(ts, t0 - 60000.0)
+    at = lambda r: r[0]
+    i0 = bisect.bisect_left(raw, t0, key=at)
+    i1 = bisect.bisect_right(raw, t1, key=at)
+    lo = bisect.bisect_left(raw, t0 - 60000.0, key=at)
     for j in range(i0 - 1, lo - 1, -1) if back else ():     # 곡 시작 전 1분 안의 마지막 곡 바뀜부터
         if raw[j][1] in ("seg", "reset"):
             i0 = j
@@ -323,18 +323,41 @@ def write_raw(path, cfg, rows):
     from .config import TRACK_VER
     keys = {k: v for k, v in cfg.items() if k not in ("colors",)}
     keys["track_ver"] = TRACK_VER
-    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+    tmp = path + ".tmp"                      # 다 쓴 뒤 이름을 붙임: 쓰다가 꺼져도 반쪽 기록이 진짜처럼 남지 않음
+    with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["#cfg", json.dumps(keys, ensure_ascii=False)])
         w.writerow(["#colors", json.dumps(cfg.get("colors", {}), ensure_ascii=False)])
         for ev in rows:
             w.writerow(ev)
+    os.replace(tmp, path)
 
 
 def record_dir(cfg):
     from .config import app_dir
     d = (cfg.get("record_dir") or "").strip()
     return d if d else os.path.join(app_dir(), "기록")
+
+
+def _write_new(cfg, rows, name):
+    """새 기록 파일을 쓴다. 정해 둔 폴더에 못 쓰면(USB를 뺌, 권한 없음) 프로그램 옆 기본 폴더에. 반환: 파일 이름(확장자 없음)"""
+    from .config import FILE_MSGS, log_error
+    ds = [record_dir(cfg)]
+    if record_dir({}) != ds[0]:
+        ds.append(record_dir({}))
+    for d in ds:
+        try:
+            os.makedirs(d, exist_ok=True)
+            base = _unique(os.path.join(d, name))
+            write_raw(base + "_raw.csv", cfg, rows)
+        except OSError:
+            if d == ds[-1]:
+                raise
+            log_error("기록 폴더")
+            continue
+        if d != ds[0]:
+            FILE_MSGS.append("정해 둔 기록 폴더에 쓸 수 없어서 프로그램 옆 '기록' 폴더에 저장했어요")
+        return base
 
 
 def _unique(base):
@@ -350,7 +373,7 @@ def blank_cover(frame, cover, monitor=0):
     창 좌표는 화면 좌표라서 첫 번째 모니터(0번)일 때만 그대로 맞는다."""
     if not cover or int(monitor or 0) != 0:
         return frame
-    x, y, w, h = [int(v) for v in cover]
+    x, y, w, h = [int(v) for v in cover[:4]]
     H, W = frame.shape[:2]
     x0, y0, x1, y1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
     if x1 <= x0 or y1 <= y0:
@@ -362,21 +385,45 @@ def blank_cover(frame, cover, monitor=0):
 
 def save_unread(rows, cfg, button):
     """결과 화면을 못 읽은 판의 기록만 저장 (사진·곡 이름 없음). 반환: 저장한 파일 경로"""
-    d = record_dir(cfg)
-    os.makedirs(d, exist_ok=True)
-    p = _unique(os.path.join(d, "_".join(["확인필요_곡이름모름", button or "모드모름", "결과못읽음",
-                                          time.strftime("%Y%m%d_%H%M")]))) + "_raw.csv"
-    write_raw(p, cfg, rows)
-    return p
+    return _write_new(cfg, rows, "_".join(["확인필요_곡이름모름", button or "모드모름", "결과못읽음",
+                                           time.strftime("%Y%m%d_%H%M")])) + "_raw.csv"
 
 
-def save_song(frame, rows, cfg, button, when=None, ocr=ocr_windows, cover=None, ladder=None):
-    """결과 화면 + 곡 기록 저장. 반환: (저장한 파일 이름(확장자 없음), 정보 dict)
+def store(frame, rows, cfg, button, when=None):
+    """결과를 읽은 판을 곡 이름 없이 바로 저장 (기록 먼저, 그다음 사진). 이름은 name_song이 나중에 붙인다.
+    반환: 파일 이름(확장자 없음). 사진만 못 쓴 것은 기록 저장을 막지 않는다"""
+    from .config import log_error
+    stamp = time.strftime("%Y%m%d_%H%M", time.localtime(when or time.time()))
+    base = _write_new(cfg, rows, "_".join(["확인필요_곡이름모름", button or "모드모름", "난이도모름", stamp]))
+    try:
+        # JPG 품질 92: PNG(약 1.4MB)의 1/4쯤(300KB대), 숫자·글자 읽기는 PNG와 똑같이 됨 (85로 낮추면 결과 화면 숫자를 못 읽는 경우가 있음)
+        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        if ok:
+            with open(base + ".jpg", "wb") as f:      # 한글 경로도 되게 (cv2.imwrite는 한글 경로에서 실패)
+                f.write(buf.tobytes())
+    except Exception:
+        log_error("결과 사진 저장")
+    return base
+
+
+def _move(base, new):
+    """기록과 사진의 이름을 같이 바꿈. 하나라도 안 되면 둘 다 원래 이름으로"""
+    os.rename(base + "_raw.csv", new + "_raw.csv")
+    try:
+        os.rename(base + ".jpg", new + ".jpg")
+    except FileNotFoundError:
+        pass
+    except OSError:
+        os.rename(new + "_raw.csv", base + "_raw.csv")
+        raise
+
+
+def name_song(base, frame, cfg, button, when=None, ocr=ocr_windows, cover=None, ladder=None):
+    """store로 저장해 둔 판의 곡 이름을 읽어 파일 이름을 바꾼다. 반환: (파일 이름(확장자 없음), 정보 dict)
     ladder: 래더 대기 화면에서 읽은 {"score", "round", "bar_y"} (결과 화면 대신 이 화면을 저장)"""
     g = to_1080(blank_cover(frame, cover, cfg.get("monitor", 0)))
     info = identify_ladder(g, button, ladder["bar_y"], ocr) if ladder else identify(g, button, ocr)
-    d = record_dir(cfg)
-    os.makedirs(d, exist_ok=True)
+    d = os.path.dirname(base)
     if not info["sure"] and not info.get("mission") and not info.get("ladder"):
         known = by_jacket(g, d)
         if known:
@@ -393,15 +440,12 @@ def save_song(frame, rows, cfg, button, when=None, ocr=ocr_windows, cover=None, 
         parts = [name, button or "모드모름", "래더", stamp]
     else:
         parts = [name, button or "모드모름", info["diff"] or "난이도모름", stamp]
-    base = _unique(os.path.join(d, "_".join(parts)))
-    # JPG 품질 92: PNG(약 1.4MB)의 1/4쯤(300KB대), 숫자·글자 읽기는 PNG와 똑같이 됨 (85로 낮추면 결과 화면 숫자를 못 읽는 경우가 있음)
-    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
-    if ok:
-        with open(base + ".jpg", "wb") as f:      # 한글 경로도 되게 (cv2.imwrite는 한글 경로에서 실패)
-            f.write(buf.tobytes())
-    write_raw(base + "_raw.csv", cfg, rows)
+    new = os.path.join(d, "_".join(parts))
+    if new != base:
+        new = _unique(new)
+        _move(base, new)
     _level(info, button)
-    return base, info
+    return new, info
 
 
 def _name(title):
@@ -426,10 +470,6 @@ def retitle(frame, base, button, cfg, stamp, ocr=ocr_windows, cover=None):
         return base, info
     new = _unique(os.path.join(os.path.dirname(base), "_".join(
         [_name(info["title"]), button or "모드모름", info["diff"] or "난이도모름", stamp])))
-    os.rename(base + "_raw.csv", new + "_raw.csv")
-    try:
-        os.rename(base + ".jpg", new + ".jpg")
-    except FileNotFoundError:
-        pass
+    _move(base, new)
     _level(info, button)
     return new, info

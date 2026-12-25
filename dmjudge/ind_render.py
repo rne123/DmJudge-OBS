@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 
 import numpy as np
 
@@ -24,7 +25,7 @@ ZONE = (95, 211, 122)      # FAST/SLOW 범위 끝선
 AXIS = (150, 156, 168)
 
 
-_BGRA = [2, 1, 0, 3]
+_TMP = threading.local()
 _STATIC = {}               # 노트와 상관없이 늘 같은 그림(축·눈금·끝선): 설정 → 픽셀
 
 
@@ -42,6 +43,14 @@ class Canvas:
         """a: 스칼라 또는 (h, w) 배열 (0~1), 실제 픽셀 좌표"""
         reg = self.px[ys, xs]
         a = np.asarray(a, np.float32)
+        if a.size > 256:                      # 넓은 그림은 색마다 따로: 계산은 같고, 4칸짜리 짧은 반복이 없어져 몇 배 빠름
+            b = 1.0 - a
+            for i, v in enumerate((rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, 1.0)):
+                r = reg[..., i]
+                r *= b
+                if v:
+                    r += np.float32(v) * a
+            return
         if a.ndim == 2:
             a = a[..., None]
         col = np.array([rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, 1.0], np.float32)
@@ -80,8 +89,7 @@ class Canvas:
         else:
             cov[0] = 1.0 - (x0 - c0)
             cov[-1] = 1.0 - (c1 - x1)
-        am = np.broadcast_to(cov[None, :] * a, (y1 - y0, c1 - c0))
-        self._over_px(slice(y0, y1), slice(c0, c1), rgb, am)
+        self._over_px(slice(y0, y1), slice(c0, c1), rgb, cov[None, :] * a)     # 줄마다 같은 값
 
     def vline(self, x, y0, y1, rgb, a, width=1.0):
         self.rect(x - width / 2.0, x + width / 2.0, y0, y1, rgb, a)
@@ -131,9 +139,19 @@ class Canvas:
         self.mask(cov, x0, ytop, rgb, a)
 
     def bgra_premul(self, rows=slice(None)):
-        p = self.px[rows][..., _BGRA] * 255.0
+        q = self.px[rows]
+        p = getattr(_TMP, "p", None)          # 계산용 칸은 다시 씀 (그릴 때마다 0.3MB를 새로 받는 시간이 계산만큼 걸림)
+        if p is None or p.shape != q.shape:
+            p = np.empty(q.shape, np.float32)
+            if rows == slice(None):
+                _TMP.p = p
+        np.multiply(q, 255.0, out=p)
         p += 0.5
-        return np.ascontiguousarray(np.clip(p, 0, 255, out=p).astype(np.uint8))
+        u = np.clip(p, 0, 255, out=p).astype(np.uint8, order="C")
+        r = u[..., 0].copy()                  # RGBA → BGRA
+        u[..., 0] = u[..., 2]
+        u[..., 2] = r
+        return u
 
 
 # ------------------------------------------------------------------ 글자
@@ -297,11 +315,12 @@ def move_arrow(cv, out, avg):
     out[cv.arrow[3]] = cv.bgra_premul(cv.arrow[3])
 
 
-def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last=None, scale=1.0, n_main=1, avg=None):
+def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last=None, scale=1.0, n_main=1, avg=None, buf=None):
     """vis: [(오차 ms, 경과 ms)] 오래된 것부터, flashes: [(kind, 경과 ms, 영점 기준 오차 ms, 'L'/'R', 붙인 글자, FAST/SLOW, ms)]
     last: (오차 ms, 경과 ms, 'fast'/'slow'/None) 가장 최근 노트와 유지 중인 FAST/SLOW (모든 노트 ms 표시용) 또는 None
     n_main: vis 뒤쪽 몇 개를 메인(굵은 선)으로 그릴지 (동시치기면 여러 개)
-    avg: 아래 회색 화살표 자리(ms, 최근 노트 20개의 평균). None이면 지금 보이는 선들의 평균"""
+    avg: 아래 회색 화살표 자리(ms, 최근 노트 20개의 평균). None이면 지금 보이는 선들의 평균
+    buf: 이제 안 쓰는 지난 그림의 px (있으면 새로 받지 않고 그 위에 그림)"""
     bar = bool(opts.get("bar", True))
     span = float(opts.get("seconds", 3.0)) * 1000.0
     k = float(opts.get("strength", 1.0))           # 전체 진하기 배율
@@ -310,7 +329,13 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
     side = side_w(opts)                            # 양옆 FAST/SLOW 글자 자리 (막대는 그 사이)
     skey = (W, H, scale, R, fs, win, k, bool(moving), bg, bar, side)
     base = _STATIC.get(skey)
-    cv = Canvas(W, H, scale) if base is None else Canvas(W, H, scale, px=base.copy())
+    if base is None:
+        cv = Canvas(W, H, scale)
+    else:
+        if buf is None or buf.shape != base.shape:
+            buf = np.empty_like(base)
+        np.copyto(buf, base)
+        cv = Canvas(W, H, scale, px=buf)
     if base is not None:
         pass
     elif moving:
@@ -456,7 +481,7 @@ def render(W, H, vis, R, fs, win, flashes, opts, moving=False, fl_ms=450.0, last
         f = age / fl_ms
         a = text_alpha(f, opts.get("text_fade", "end"))
         if a > 0:
-            out = abs(j) > fs
+            out = abs(j) > opts.get("ms_col", fs)
             col = fs_color("fast" if j < 0 else "slow", opts) if out else (255, 255, 255)
             txt = ms_text(j)
             # 크기는 가장 긴 경우 기준으로 정해서 숫자가 바뀌어도 크기가 흔들리지 않게

@@ -22,7 +22,6 @@ class Matcher:
         self.fast_win = 42.0
         self.fs = 42.0                      # FAST/SLOW 범위 (판정 기준 ±ms)
         self.events = []                    # ("fast"/"slow", ch, 발생 시각, 오차)
-        self.provisional = {}               # 확정 대기 중인 늦은 입력 (인디케이터 즉시 표시용)
         self.chatter_ms = chatter_ms
         self.presses = defaultdict(list)    # ch -> [t, used, chatter]
         self.arrivals = defaultdict(list)   # ch -> [t, conf, long]
@@ -33,12 +32,10 @@ class Matcher:
         self.ghost = defaultdict(int)
         self.chatter = defaultdict(int)     # key_id -> 횟수
         self._last_up = {}
-        self._down = {}
         self._any_press = deque(maxlen=64)  # 레인 상관없이 최근 누른 시각 (아무것도 안 누른 구간의 '놓침'은 세지 않음)
         self._held = {}                     # ch -> 지금 누르고 있는 키를 누른 시각
         self._holds = defaultdict(lambda: deque(maxlen=16))   # ch -> 최근 (누름, 뗌)
         self.body_drop = 0                  # 누르고 있는 롱노트 몸통을 새 노트로 잘못 잡은 것 (버림)
-        self.swapped = 0                    # 8B 사이드↔트리거가 바뀌어 잡힌 노트를 누른 키로 바로잡은 수
 
     def on_key(self, key_id, is_down, t, ch):
         if is_down:
@@ -81,7 +78,10 @@ class Matcher:
         # 같은 레인 키를 이 노트 도달 전부터 계속 누르고 있으면, 이 '노트'는 그 키로 누르고 있는 롱노트의 몸통을
         # 새 노트로 잘못 잡은 것 (새 노트는 키를 다시 눌러야만 칠 수 있으므로 진짜 노트일 수 없음).
         # 8B 사이드 롱노트에서 0.15초마다 가짜 노트가 생겨 '놓침'이 늘고 다른 입력을 가로채던 문제
-        if conf > 0 and self.held_since(ch, t, self.HOLD_PRE):
+        # 단, 그 누름이 아직 어느 노트에도 안 쓰였고 판정 창 안이면 롱노트를 잡은 키가 아니라 이 노트를 일찍 친 것
+        # (120ms 넘게 일찍 치고 누르고 있으면 진짜 노트가 통째로 사라지던 문제). 롱노트로 보이는 것은 몸통일 때가 많아 그대로 버림
+        if conf > 0 and self.held_since(ch, t, self.HOLD_PRE) and (is_long or not any(
+                not p[1] and self.HOLD_PRE <= t - p[0] and t + self.center - p[0] <= self.WE for p in self.presses.get(ch, ()))):
             self.body_drop += 1
             arr.append([t, -1.0, is_long, False, nid, False])
             return
@@ -111,13 +111,12 @@ class Matcher:
                         self.phantom += 1
             self.phantom += 1
             conf = -1.0
-        arr.append([t, conf, is_long, False, nid, under])   # [3] = SLOW 조기 확정 여부, [4] = 노트 번호, [5] = 사이드 롱노트 몸통 아래
+        arr.append([t, conf, is_long, False, nid, under])   # [3] = 안 씀, [4] = 노트 번호, [5] = 사이드 롱노트 몸통 아래
 
     def resolve(self, now):
         """now 시각까지 확정할 수 있는 노트를 확정한다.
-        - 입력이 있으면: 앞으로 올 어떤 입력도 이보다 가까울 수 없게 된 순간 바로 확정
-          (빠르게 친 노트, 범위 안 노트는 즉시 / 범위 밖 늦은 입력은 창이 끝날 때)
-        - 판정 중심 + FAST/SLOW 범위가 지났는데 아직 입력이 없으면: 그 순간 SLOW 확정 이벤트
+        - 입력이 있으면: 창 안에서 먼저 누른 입력으로 바로 확정
+        - 창이 끝날 때까지 입력이 없으면: 8B 사이드↔트리거가 바뀐 것인지 보고, 아니면 놓침
         """
         W = self.W
         WE = self.WE
@@ -130,7 +129,6 @@ class Matcher:
             for i, a in enumerate(arr):
                 ta, conf = a[0], a[1]
                 if conf < 0:                     # 가짜 도달: 버림
-                    self.provisional.pop(id(a), None)
                     done = i + 1
                     continue
                 tc = ta + c                      # 이 노트의 판정 중심 시각
@@ -154,20 +152,16 @@ class Matcher:
                     # 가져온 경우가 대부분(8B 실측 12개 중 11개) → FAST/SLOW 표시·통계에서 뺀다
                     if len(a) > 5 and a[5] and abs(dd) > max(fs, self.UNDER_MS):
                         conf = min(conf, 0.3)
-                    sure = True                  # 먼저 누른 입력이 정해졌으면 더 기다릴 것 없음
-                    if sure or now >= tc + W:
-                        best[1] = True
-                        self.provisional.pop(id(a), None)
-                        self.hits.append((ta, ch, best[0] - ta, conf, a[4]))
-                        if conf >= 1.0:
-                            if dd < -fs:
-                                self.events.append(("fast", ch, now, dd, a[4]))
-                            elif dd > fs and not a[3]:
-                                self.events.append(("slow", ch, now, dd, a[4]))
-                        done = i + 1
-                        continue
-                    # 늦게 친 입력: 통계 확정은 창 끝까지 기다리지만, 인디케이터에는 지금 바로 찍는다
-                    self.provisional[id(a)] = (ta, ch, best[0] - ta, conf, a[4])
+                    # 먼저 누른 입력이 정해졌으면 더 기다릴 것 없이 바로 확정
+                    best[1] = True
+                    self.hits.append((ta, ch, best[0] - ta, conf, a[4]))
+                    if conf >= 1.0:
+                        if dd < -fs:
+                            self.events.append(("fast", ch, now, dd, a[4]))
+                        elif dd > fs:
+                            self.events.append(("slow", ch, now, dd, a[4]))
+                    done = i + 1
+                    continue
                 if now >= tc + W:
                     sw = self._swap_press(ch, tc, now)
                     if sw == "wait":
@@ -175,8 +169,6 @@ class Matcher:
                     if sw is not None:
                         ach, p = sw
                         p[1] = True
-                        self.provisional.pop(id(a), None)
-                        self.swapped += 1
                         dd = p[0] - tc
                         self.hits.append((ta, ach, p[0] - ta, conf, a[4]))
                         if conf >= 1.0:
@@ -186,7 +178,6 @@ class Matcher:
                                 self.events.append(("slow", ach, now, dd, a[4]))
                         done = i + 1
                         continue
-                    self.provisional.pop(id(a), None)
                     # 앞뒤로 키를 하나도 안 누르던 구간(곡 시작 전 화면, 데모 재생 등)은 놓침으로 안 셈
                     if conf >= 1.0 and not (len(a) > 5 and a[5]) and any(abs(p - ta) < 1500.0 for p in self._any_press):
                         self.missed[ch] += 1
@@ -275,6 +266,24 @@ def score_from_counts(counts):
     return {"score": int(round(MAX_SCORE * rate)), "rate": 100.0 * rate, "counts": [int(x) for x in c], "n": n}
 
 
+def judge_probs(e, game, wins):
+    """결과 화면 12칸 모양이 100% 범위 wins(노멀·하드·맥스)마다 얼마나 그럴듯한지 → 확률 목록.
+    영점은 모르는 값이라 -30~40을 고르게 평균내고(지금 영점이 틀려도 됨), BREAK는 분석기가 모르므로 뺀다.
+    곡마다 비율이 몇 %쯤 흔들리는 것(디리클레-다항, 집중도 200)까지 허락해 지나치게 확신하지 않게"""
+    from math import lgamma
+    lg = np.vectorize(lgamma, otypes=[float])
+    c = np.asarray(game[:BREAK_LV], dtype=float)
+    n, e = c.sum(), np.asarray(e, dtype=float)
+    ks, out = np.arange(-30.0, 40.01, 1.0), []
+    for w in wins:
+        lv = grade_levels(e[None, :] + ks[:, None], w)
+        P = np.stack([(lv == i).sum(1) for i in range(BREAK_LV)], 1) + 0.05
+        a = 200.0 * P / P.sum(1, keepdims=True)
+        out.append(np.logaddexp.reduce(lgamma(200.0) - lgamma(n + 200.0) + (lg(c + a) - lg(a)).sum(1)))
+    p = np.exp(np.array(out) - max(out))
+    return (p / p.sum()).tolist()
+
+
 def summarize(e: np.ndarray, judge_setting: float, win: float, bias: float = 0.0, fs: float = 0.0,
               rec: bool = True):
     """e: 화면 기준 오차(ms) 배열. 반환: 통계 dict"""
@@ -314,14 +323,15 @@ def recommend(e: np.ndarray, win: float, bias: float = 0.0, lo=-120, hi=120):
     a = np.abs(je)
     cnt = (a <= win).sum(1)
     lv = np.where(a <= win, 0, np.minimum(np.ceil((a - win) / (0.4 * win)), BREAK_LV)).astype(int)
-    rate = np.asarray(GRADE_PTS)[lv].mean(1)
-    mx = rate.max()
-    plateau = ss[rate >= mx - 1e-12]
-    # 최대 구간이 여러 개면 중앙값 기준점에 가장 가까운 구간의 가운데
+    pts = np.asarray(GRADE_PTS)[lv]
+    rate = pts.mean(1)
+    # 점수가 가장 높은 자리와 '차이가 있다고 할 수 없는' 자리도 똑같이 좋은 자리로 봄 (노트마다 짝지은 점수 차이가 그 흔들림의 2배 안).
+    # 예전에는 크게 튄 노트 두세 개 때문에 0.02% 높은 자리를 골라, 내 평균은 딱 맞는데 추천은 10ms 넘게 떨어져 나왔음
+    df = pts[int(rate.argmax())] - pts
+    plateau = ss[df.mean(1) <= 2.0 * df.std(1) / np.sqrt(len(e)) + 1e-12]
     center = -(np.median(e) + bias)
     groups = np.split(plateau, np.where(np.diff(plateau) > 1)[0] + 1)
-    g = min(groups, key=lambda gg: abs((gg[0] + gg[-1]) / 2 - center))
-    s_best = int(round((g[0] + g[-1]) / 2))
+    s_best = int(min((min(max(center, g[0]), g[-1]) for g in groups), key=lambda v: abs(v - center)).round())     # 그중 내 평균이 한가운데 오는 자리
     margin_lo = win - (-(e + s_best + bias).min())   # 가장 빠른 노트까지 남은 여유
     margin_hi = win - (e + s_best + bias).max()
     return {
@@ -368,22 +378,30 @@ OVER_A = 0.5
 OVER_B = 0.2
 
 
+LADDER_Q = np.linspace(0.0, 1.0, 11)      # 래더: 짝 못 지은 노트 중 진짜 BREAK 비율 후보
+
+
 def _score_ll(e, ex, win, ks, sigma, phi):
     """점수만 아는 곡(래더)의 영점 K별 로그 우도.
     잃은 점수 D = (1 - 점수/1,000,000) x 노트 수 = 노트마다 (100% - 판정%)의 합 (1%·BREAK는 1).
     분석기 오차 + K로 노트마다 판정 단계를 정해 잃은 점수의 기댓값·분산을 구한다(단계 경계 근처는 측정 흔들림만큼 나눔).
-    분석기가 못 본 BREAK 개수 b는 모르므로, 지금까지 결과 화면에서 본 BREAK·1% 비율(lam)로 b를 평균낸다."""
-    from math import lgamma, log
+    BREAK 개수 b는 게임이 안 알려 준다. 짝 못 지은 노트(N - 본 노트) 중 진짜 BREAK 비율 q도 모르므로 (정말 놓쳤거나, 쳤는데 분석기가 못 봤거나)
+    q = 0~1 열한 가지마다 따로 구해 돌려주고, 부르는 쪽이 모든 래더 곡에 같은 q를 쓰며 고르게 평균낸다. b ~ 포아송(lam*N + q*(N - 본 노트)).
+    (예전에는 lam만 봐서, 많이 놓치는 사람은 놓쳐서 잃은 점수까지 영점 탓으로 돌려 추천이 끝까지(-30) 밀렸음)
+    반환: (로그 우도 [q, K], K별 잃은 점수 기댓값)"""
+    from math import lgamma
     N = max(float(ex.get("N") or len(e)), float(len(e)))
     D = (1.0 - float(ex["score"]) / MAX_SCORE) * N
     lam = max(1e-4, float(ex.get("lam") or 0.003))
     h = float(len(e))
     loss = 1.0 - np.array(GRADE_PTS)
     step = 0.4 * win
-    bs = np.arange(0, 41)
-    lpb = np.array([-lam * N + b * log(lam * N) - lgamma(b + 1) for b in bs])
+    nb = lam * N + (N - h)
+    bs = np.arange(0, int(min(N, nb + 8.0 * nb ** 0.5 + 40.0)) + 1)
+    nq = lam * N + LADDER_Q[:, None] * (N - h)
+    lpb = -nq + bs * np.log(nq) - np.array([lgamma(b + 1) for b in bs])      # [q, b]
     kc = np.arange(ks[0], ks[-1] + 0.25, 0.25)              # 계산은 0.25ms 간격으로 하고 사이는 이어 붙임 (가볍게)
-    ll = np.empty(len(kc))
+    ll = np.empty((len(kc), len(LADDER_Q)))
     mus = np.empty(len(kc))
     for i, k in enumerate(kc):
         a = np.abs(e + k)
@@ -400,10 +418,10 @@ def _score_ll(e, ex, win, ks, sigma, phi):
         mb = T * (N - bs) / h + bs                           # 못 본 BREAK b개: 나머지는 본 노트처럼
         var = vT + 0.05 + OVER_A * 0.04 + (OVER_B * mb) ** 2
         q = lpb - 0.5 * (D - mb) ** 2 / var - 0.5 * np.log(var)
-        mx = q.max()
-        ll[i] = mx + np.log(np.exp(q - mx).sum())
+        mx = q.max(1)
+        ll[i] = mx + np.log(np.exp(q - mx[:, None]).sum(1))
         mus[i] = T * N / h
-    return np.interp(ks, kc, ll), np.interp(ks, kc, mus)
+    return np.array([np.interp(ks, kc, v) for v in ll.T]), np.interp(ks, kc, mus)
 
 
 def _erf_np(x):
@@ -442,6 +460,20 @@ def _out_curves(e, ks, step, win, sigma, brk, phi):
     return np.clip(mu, 0.0, None), np.clip(pv, 0.0, None)
 
 
+_CURVES = {}                # 곡 하나의 영점별 곡선. 노트 오차·범위가 똑같은 곡은 다시 계산하지 않음 (곡이 끝나면 새 곡 하나만 계산)
+
+
+def _song_curve(make, e, *key):
+    key = (e.tobytes(),) + key
+    v = _CURVES.get(key)
+    if v is None:
+        v = make()
+        while len(_CURVES) >= 150:               # 모아 두는 곡(120)보다 조금 넉넉히
+            _CURVES.pop(next(iter(_CURVES)), None)
+        _CURVES[key] = v
+    return v
+
+
 def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=40.0, step=0.05, brk=1e9):
     """결과 화면 기반 영점 보정 추천.
     songs: [(e0 배열, 게임의 MAX 100% 아닌 개수(BREAK 제외))] — e0 = 화면 기준 오차 + 판정 타이밍 (보정 전).
@@ -475,21 +507,24 @@ def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=4
         return 0.5 * (1.0 + _erf_np(np.asarray(x, float) / sqrt(2.0)))
 
     LL = np.zeros(len(ks))
+    LQ = np.zeros((len(LADDER_Q), len(ks)))      # 래더 곡들의 우도 (BREAK 비율 q마다)
     curves = []
     for (e, n), win, ex in zip(songs, wins, extras):
         e = e[np.abs(e) < 300]
         if ex is not None and ex.get("score") is not None:
-            ll_s, mu_s = _score_ll(e, ex, win, ks, sigma, phi)
-            LL += ll_s
+            ll_s, mu_s = _song_curve(lambda: _score_ll(e, ex, win, ks, sigma, phi), e, win, sigma, lo, hi, step,
+                                     ex["score"], ex.get("N"), ex.get("lam"))
+            LQ += ll_s
             curves.append(mu_s)
             continue
         # v0.6.2: 영점 후보(ks)마다 노트 전체를 다시 보던 반복(곡 끝 랙 2초+)을 없앰.
         # 노트를 ks와 같은 간격(0.05ms) 히스토그램으로 묶으면 '영점 K일 때 범위 밖 개수 기댓값'은
         # 히스토그램과 범위 밖 확률 곡선의 상관(correlation)이라 FFT 한 번으로 모든 K를 계산한다.
-        mu, pv = _out_curves(e, ks, step, win, sigma, brk, phi)
+        mu, pv = _song_curve(lambda: _out_curves(e, ks, step, win, sigma, brk, phi), e, win, sigma, lo, hi, step, brk)
         var = pv + 0.25 + OVER_A + (OVER_B * mu) ** 2
         LL += -0.5 * (n - mu) ** 2 / var - 0.5 * np.log(var)
         curves.append(mu)
+    LL += np.logaddexp.reduce(LQ, axis=0)
     i = int(np.argmax(LL))
     ok = ks[LL >= LL[i] - 1.92]
     res = {"best": float(ks[i]), "lo": float(ok.min()), "hi": float(ok.max())}
@@ -538,5 +573,7 @@ def fit_zero(songs, win: float = 125.0 / 3.0, sigma: float = 1.5, lo=-30.0, hi=4
             res["ambiguous"] = [float(ks[q]) for q in sorted(peaks, key=lambda q: -LL[q])]
             res["lo"] = min(res["lo"], float(ks[min(peaks)]))
             res["hi"] = max(res["hi"], float(ks[max(peaks)]))
+    res["edge"] = bool(res["lo"] <= ks[0] + step or res["hi"] >= ks[-1] - step)       # 맞는 범위가 찾는 끝에 닿음: 진짜 값은 더 밖일 수 있음
+    res["at_end"] = bool(res["best"] <= ks[0] + step or res["best"] >= ks[-1] - step) # 추천값 자체가 끝값: 숫자로 권하면 안 됨
     res["per"] = [(n, float(c[i])) for (e, n), c in zip(songs, curves)]
     return res

@@ -80,6 +80,31 @@ def game_in_front():
         return True
 
 
+def mine_over_game():
+    """분석기 창이 게임 창보다 앞에 있으면 True. 뒤에 있으면 위치가 겹쳐도 결과 화면을 가리지 않음
+    (2026-12-25: '항상 위에'를 끈 창이 게임 뒤에 있는데도 가린 것으로 보고 결과를 안 읽던 문제). 모르면 True"""
+    global _u
+    try:
+        if _u is None:
+            _u = _api()
+        mine, over = {os.getpid(), os.getppid()}, False
+        h = _u.GetTopWindow(None)
+        for _ in range(3000):
+            if not h:
+                break
+            if _u.IsWindowVisible(h):
+                if _title(h).strip() == TITLE:
+                    return over
+                pid = wt.DWORD(0)
+                _u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                if pid.value in mine and not _u.IsIconic(h) and not (_u.GetWindowLongW(h, -20) & 0x20):   # 클릭이 통과하는 겹침 창은 뺌
+                    over = True
+            h = _u.GetWindow(h, 2)
+    except Exception:
+        pass
+    return True
+
+
 def _covers(rc, w, h):
     return rc[0] <= 0 and rc[1] <= 0 and rc[2] >= w and rc[3] >= h
 

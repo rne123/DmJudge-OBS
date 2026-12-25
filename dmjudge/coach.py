@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import numpy as np
 
 # 패턴 이름·공략 문구·출처·늘 지키면 좋은 것은 글이라 coach_text.py에 따로 둠
 from .analysis import signed
+from .config import TRACK_VER
 from .coach_text import SOURCES, TAG_NAME, PAT_TEXT, PAT_SRC, _OUT_CTX_TEXT, GENERAL_TIPS  # noqa: F401
 
 # ------------------------------------------------------------------ 패턴 순서
@@ -156,22 +158,48 @@ def collect(raw, start, end, lanes, live=False, low=None):
 
 
 # ------------------------------------------------------------------ 곡이 끝난 뒤 정밀화 (실시간 측정·인디케이터와 무관)
+def _key_times(keys, cfg, mode):
+    """키 입력 → (레인 → 누른 시각들, 레인 → [(누름, 뗌)]). keys에 놓인 순서대로"""
+    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
+    k2c = {str(k).upper(): ch for ch, ks in km.items() for k in ([ks] if isinstance(ks, str) else ks)}
+    downs, spans, cur = defaultdict(list), defaultdict(list), {}
+    for t, k, dn in keys:
+        ch = k2c.get(str(k).upper())
+        if not ch:
+            continue
+        if dn:
+            downs[ch].append(t)
+            cur.setdefault(ch, t)
+        elif ch in cur:
+            spans[ch].append((cur.pop(ch), t))
+    for ch, a in cur.items():                    # 아직 안 뗀 키
+        spans[ch].append((a, 1e18))
+    return downs, spans
+
+
+def near(lst, t, w):
+    """정렬된 시각 목록 lst에 t ± w 안의 것이 있는지"""
+    i = bisect.bisect_left(lst, t - w)
+    return i < len(lst) and lst[i] <= t + w
+
+
+def clean_chart(arrs, low, keys, hits, cfg, mode, track_ver):
+    """곡 끝 채보 정리를 정해진 순서대로 (순서를 바꾸지 말 것: 개발기준 WORK_RULES 4절). 반환: (arrs, hits, 살린 노트 수)"""
+    arrs, hits, n = rescue_arrs(arrs, low, keys, hits, cfg, mode)
+    hits, _ = rematch_free(arrs, keys, hits, cfg, mode)
+    arrs, hits, _ = fix_side_swap(arrs, keys, hits, cfg, mode)
+    prune = prune_long_tails if track_ver >= 2 else prune_side_fakes      # 예전 기록에는 가짜가 섞여 있음
+    arrs, hits, _, _ = prune(arrs, keys, hits, cfg, mode)
+    return arrs, hits, n
+
+
 def rescue_arrs(arrs, low, keys, hits, cfg, mode):
     """확신도가 낮아 버려진 도달 후보(low: [(시각, 채널, 롱노트?)]) 중, 그 레인 키를 실제로 누른 것만 노트로 되살린다.
     (실제 채보 18판 대조: 놓친 노트 420 → 31, 가짜 +23)
     반환: (arrs, hits, 살린 수). 살린 노트의 오차는 가장 가까운 '아직 안 쓴' 키 누름으로 잰다."""
     if not low:
         return arrs, hits, 0
-    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
-    k2c = {}
-    for ch, ks in km.items():
-        for k in ([ks] if isinstance(ks, str) else ks):
-            k2c[str(k).upper()] = ch
-    downs = defaultdict(list)
-    for t, k, dn in keys:
-        ch = k2c.get(str(k).upper())
-        if dn and ch:
-            downs[ch].append(t)
+    downs = _key_times(keys, cfg, mode)[0]
     used = defaultdict(list)                     # 이미 노트와 짝지어진 누름
     for (ch, t2), es in hits.items():
         used[ch].append(t2 + es)
@@ -181,12 +209,6 @@ def rescue_arrs(arrs, low, keys, hits, cfg, mode):
     for d in (downs, used, conf):
         for ch in d:
             d[ch].sort()
-    import bisect
-
-    def near(lst, t, w):
-        i = bisect.bisect_left(lst, t - w)
-        return i < len(lst) and lst[i] <= t + w
-
     out = list(arrs)
     hits = dict(hits)
     lastc = {}
@@ -217,16 +239,7 @@ def rematch_free(arrs, keys, hits, cfg, mode):
     """플레이 중 짝짓기가 놓친 짝 다시 잇기: 짝 없는 노트와 '아직 안 쓴' 같은 레인 누름을 RESCUE_KEY_MS 안에서
     가까운 쌍부터 이음. (Nihilism 8B: 같은 노트가 10~30 ms 간격으로 두 번 기록된 곳에서, 플레이 중 짝짓기가 '더 가까운
     다음 노트'에 양보하다 둘 다 놓침 — 누름은 노트와 0~20 ms 차이로 남아 있었음). 반환: (hits, 이은 수)"""
-    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
-    k2c = {}
-    for ch, ks in km.items():
-        for k in ([ks] if isinstance(ks, str) else ks):
-            k2c[str(k).upper()] = ch
-    downs = defaultdict(list)
-    for t, k, dn in keys:
-        ch = k2c.get(str(k).upper())
-        if dn and ch:
-            downs[ch].append(t)
+    downs = _key_times(keys, cfg, mode)[0]
     used = defaultdict(set)
     for (ch, t2), es in hits.items():
         used[ch].add(round(t2 + es, 1))
@@ -260,16 +273,7 @@ def fix_side_swap(arrs, keys, hits, cfg, mode):
     그 채널 노트로 바꾸고 그 누름으로 오차를 잼. 반환: (arrs, hits, 바꾼 수)"""
     if mode != "8B" or not arrs:
         return arrs, hits, 0
-    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
-    k2c = {}
-    for ch, ks in km.items():
-        for k in ([ks] if isinstance(ks, str) else ks):
-            k2c[str(k).upper()] = ch
-    downs = defaultdict(list)
-    for t, k, dn in keys:
-        ch = k2c.get(str(k).upper())
-        if dn and ch in SIDE_SWAP_8B:
-            downs[ch].append(t)
+    downs = _key_times(keys, cfg, mode)[0]
     used = defaultdict(set)
     for (ch, t2), es in hits.items():
         used[ch].add(round(t2 + es, 1))
@@ -305,24 +309,12 @@ def prune_long_tails(arrs, keys, hits, cfg, mode):
     반환: (arrs, hits, 뺀 수, 0) — prune_side_fakes와 같은 모양"""
     if mode != "8B" or not arrs:
         return arrs, hits, 0, 0
-    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
-    k2c = {str(k).upper(): ch for ch, ks in km.items() for k in ([ks] if isinstance(ks, str) else ks)}
     heads = defaultdict(set)                     # 레인 → 친 롱노트의 누른 시각
     for t, ch, lg in arrs:
         e = hits.get((ch, round(t, 2)))
         if lg and e is not None:
             heads[ch].add(round(t + e, 1))
-    spans, cur = defaultdict(list), {}
-    for t, k, dn in sorted(keys):
-        ch = k2c.get(str(k).upper())
-        if not ch:
-            continue
-        if dn:
-            cur.setdefault(ch, t)
-        elif ch in cur:
-            spans[ch].append((cur.pop(ch), t))
-    for ch, a in cur.items():
-        spans[ch].append((a, 1e18))
+    spans = _key_times(sorted(keys), cfg, mode)[1]
     out = [(t, ch, lg) for t, ch, lg in arrs
            if not (lg and (ch, round(t, 2)) not in hits
                    and any(a < t <= b and any(abs(a - x) <= 0.2 for x in heads[ch]) for a, b in spans[ch]))]
@@ -338,29 +330,7 @@ def prune_side_fakes(arrs, keys, hits, cfg, mode):
     반환: (arrs, hits, 뺀 수, 사이드로 바꾼 수)"""
     if mode != "8B" or not arrs:
         return arrs, hits, 0, 0
-    km = ((cfg or {}).get("modes", {}).get(mode, {}).get("keymap", {})) or {}
-    k2c = {}
-    for ch, ks in km.items():
-        for k in ([ks] if isinstance(ks, str) else ks):
-            k2c[str(k).upper()] = ch
-    downs, spans, cur = defaultdict(list), defaultdict(list), {}
-    for t, k, dn in sorted(keys):
-        ch = k2c.get(str(k).upper())
-        if not ch:
-            continue
-        if dn:
-            downs[ch].append(t)
-            cur.setdefault(ch, t)
-        elif ch in cur:
-            spans[ch].append((cur.pop(ch), t))
-    for ch, a in cur.items():
-        spans[ch].append((a, 1e18))
-    import bisect
-
-    def near(lst, t, w):
-        i = bisect.bisect_left(lst, t - w)
-        return i < len(lst) and lst[i] <= t + w
-
+    downs, spans = _key_times(sorted(keys), cfg, mode)
     def held(ch, t, pre):
         return any(a <= t - pre and b >= t for a, b in spans.get(ch, ()))
 
@@ -415,18 +385,32 @@ def prune_side_fakes(arrs, keys, hits, cfg, mode):
 def _grid_fit(gaps, bpms, with_dev=False):
     """간격들이 이 BPM의 16분·24분·32분 격자에 얼마나 맞는지 (점수, 복잡도[, 평균 어긋남])"""
     tick = (60000.0 / bpms / 48.0)[:, None]        # 한 박 = 48칸 (16분=12, 24분=8, 32분=6)
-    r = gaps[None, :] / tick
-    d6 = np.abs(r - 6.0 * np.round(r / 6.0))
-    d8 = np.abs(r - 8.0 * np.round(r / 8.0))
-    d12 = np.abs(r - 12.0 * np.round(r / 12.0)) * tick
-    dev = np.minimum(d6, d8) * tick
-    raw = (dev <= GRID_TOL_MS).mean(axis=1)        # 격자에서 몇 ms 안에 떨어지는 간격 비율
+    nb, ng = len(bpms), len(gaps)
+    raw, cx, dv = np.empty(nb), np.empty(nb), np.empty(nb)
+    # BPM을 조금씩 나눠 같은 자리에 계산 (한꺼번에 하면 큰 배열을 매번 새로 잡느라 3배 느림. 값은 완전히 같음)
+    step = max(1, 24576 // max(1, ng))
+    q, d, dev = np.empty((step, ng)), np.empty((step, ng)), np.empty((step, ng))
+
+    def off(k, r, out, m):
+        """r이 k칸 격자에서 벗어난 만큼 |r - k * 반올림(r / k)| → out"""
+        np.multiply(np.rint(np.divide(r, k, out=q[:m]), out=q[:m]), k, out=q[:m])
+        return np.abs(np.subtract(r, q[:m], out=out), out=out)
+    for i in range(0, nb, step):
+        tk = tick[i:i + step]
+        m = len(tk)
+        r = gaps[None, :] / tk
+        a, b = off(6.0, r, dev[:m], m), off(8.0, r, d[:m], m)
+        a = np.multiply(np.minimum(a, b, out=a), tk, out=a)
+        raw[i:i + m] = np.count_nonzero(a <= GRID_TOL_MS, axis=1) / ng      # 격자에서 몇 ms 안에 떨어지는 간격 비율
+        b = np.multiply(off(12.0, r, b, m), tk, out=b)
+        cx[i:i + m] = np.count_nonzero(b > GRID_TOL_MS, axis=1) / ng        # 16분 격자 밖(셋잇단·32분) 비율
+        if with_dev:
+            dv[i:i + m] = np.minimum(a, GRID_TOL_MS, out=a).mean(axis=1)
     # BPM이 높을수록 격자가 촘촘해 우연히 맞는 비율도 커지므로 그만큼 빼고 본다 (한 박 24칸 중 6자리 × 허용 폭)
     chance = np.minimum(0.95, GRID_TOL_MS / (2.0 * tick[:, 0]))
     score = (raw - chance) / (1.0 - chance)
-    cx = (d12 > GRID_TOL_MS).mean(axis=1)          # 16분 격자 밖(셋잇단·32분) 비율
     if with_dev:
-        return score, cx, np.minimum(dev, GRID_TOL_MS).mean(axis=1)
+        return score, cx, dv
     return score, cx
 
 
@@ -450,9 +434,9 @@ def beat_grid(times, win=8000.0, step=4000.0):
                 ok = np.where(sc >= best - 0.03)[0]
                 # 같은 리듬이 BPM 절반·두 배로도 맞으므로: 디맥에서 흔한 118~300 안에서, 16분 격자로 가장 단순하게
                 # 읽히는 것(셋잇단·32분이 적은 것), 비슷하면 낮은 BPM
-                inr = [i for i in ok if 118.0 <= bpms[i] < 300.0] or list(ok)
-                cmin = min(float(cx[i]) for i in inr)
-                i = min([i for i in inr if cx[i] <= cmin + 0.05], key=lambda j: bpms[j])
+                inr = ok[(bpms[ok] >= 118.0) & (bpms[ok] < 300.0)]
+                inr = inr if len(inr) else ok
+                i = inr[cx[inr] <= cx[inr].min() + 0.05][0]      # bpms가 커지는 순서라 맨 앞 = 가장 낮은 BPM
                 # 맞는 범위 안에서 어긋남이 가장 작은 BPM으로 다듬기
                 near_ = np.arange(bpms[i] * 0.96, bpms[i] * 1.04, 0.02)
                 s2, _, dv = _grid_fit(g, near_, True)
@@ -1044,17 +1028,15 @@ def _an_mixed(N, grid, main_bpm):
         g_ = np.diff(cx_ts)
         g_ = g_[(g_ > 20) & (g_ < 1500)]
 
-        def fit16(b):
-            u = 60000.0 / b / 4.0
-            r = g_ / u
-            return float((np.abs(r - np.round(r)) * u <= GRID_TOL_MS).mean())
         best_ = None
         for rr in (1, 0.5, 2 / 3, 0.75, 4 / 3, 1.5, 2):
             c_ = main_bpm * rr
             if not (118 <= c_ <= 300):
                 continue
             cs_ = np.arange(c_ * 0.97, c_ * 1.03, 0.05)
-            fs_ = np.array([fit16(b) for b in cs_])
+            u_ = (60000.0 / cs_ / 4.0)[:, None]
+            r_ = g_ / u_
+            fs_ = (np.abs(r_ - np.round(r_)) * u_ <= GRID_TOL_MS).mean(axis=1)      # BPM마다 16분 격자에 맞는 비율
             k_ = int(np.argmax(fs_))
             if best_ is None or fs_[k_] > best_[0] + 0.02 or (abs(fs_[k_] - best_[0]) <= 0.02 and cs_[k_] < best_[1]):
                 best_ = (float(fs_[k_]), float(cs_[k_]))
@@ -1064,6 +1046,7 @@ def _an_mixed(N, grid, main_bpm):
     for x in N:
         if x["ch"].startswith("L"):
             byt_[round(x["t"], 1)].append(x)
+    W24R_, phs_ = W24_[ROT24_], np.arange(0, 1, 0.02)
     t_ = cx_ts[0] if (cx_beat and len(cx_ts)) else 0.0
     while cx_beat and t_ < cx_ts[-1]:
         bpm_, sc_ = beat_at(grid, t_)
@@ -1078,21 +1061,21 @@ def _an_mixed(N, grid, main_bpm):
             t_ += L0_
             continue
         bs_ = B_ * np.arange(0.985, 1.0151, 0.0025)
-        phs_ = np.arange(0, 1, 0.02)
-        best_ = (-1, 0, 0.0)
-        for j_, b_ in enumerate(bs_):
-            u_ = 60000.0 / b_ / 24.0
-            r_ = (w_ - t_) / u_
-            c_ = (np.abs(((r_[None, :] - phs_[:, None]) + .5) % 1 - .5) <= GRID_TOL_MS / u_).sum(1)
-            k_ = int(np.argmax(c_))
-            if c_[k_] > best_[0]:
-                best_ = (int(c_[k_]), j_, float(phs_[k_]))
+        # [BPM, 격자 위치, 노트]를 한 번에. x - floor(x) = x % 1 (값이 똑같고 훨씬 빠름)
+        us_ = 60000.0 / bs_ / 24.0
+        r_ = ((w_ - t_) / us_[:, None])[:, None, :] - phs_[None, :, None]
+        r_ += .5
+        r_ -= np.floor(r_)
+        r_ -= .5
+        c_ = np.count_nonzero(np.abs(r_, out=r_) <= (GRID_TOL_MS / us_)[:, None, None], axis=2)
+        j_, k_ = divmod(int(np.argmax(c_)), len(phs_))      # 가장 많이 맞는 첫 BPM·위치
+        best_ = (int(c_[j_, k_]), j_, float(phs_[k_]))
         u_ = 60000.0 / bs_[best_[1]] / 24.0
         r_ = (w_ - t_) / u_
         q_ = np.round(r_ - best_[2]).astype(int)
         on_ = np.abs(r_ - best_[2] - q_) <= GRID_TOL_MS / u_
         cnt_ = np.bincount(q_[on_] % 24, minlength=24)     # 격자 위 노트가 한 박 24칸 중 어디에 몇 개
-        kb_ = int(np.argmax((W24_[ROT24_] * cnt_[None, :]).sum(1)))   # 마디 첫 박 자리 = 가중치 합이 가장 큰 칸
+        kb_ = int(np.argmax((W24R_ * cnt_[None, :]).sum(1)))   # 마디 첫 박 자리 = 가중치 합이 가장 큰 칸
         pos_ = [int((qq - kb_) % 24) if o else None for qq, o in zip(q_, on_)]
         bt_ = [int((qq - kb_) // 24) if o else None for qq, o in zip(q_, on_)]
         lab_ = []
@@ -1504,9 +1487,10 @@ def _an_keys(H, N, dw_pairs, key2ch, keys):
                 return t
         return "etc"
     num = den = 0.0
-    for p_ in {prim(x) for x in H}:
-        bh = [x["e"] for x in H if prim(x) == p_ and "burst" in x["tags"]]
-        ch_ = [x["e"] for x in H if prim(x) == p_ and "calm" in x["tags"]]
+    pH = [(prim(x), x) for x in H]
+    for p_ in {p for p, _ in pH}:
+        bh = [x["e"] for p, x in pH if p == p_ and "burst" in x["tags"]]
+        ch_ = [x["e"] for p, x in pH if p == p_ and "calm" in x["tags"]]
         if len(bh) >= 8 and len(ch_) >= 8:
             w = 1.0 / (1.0 / len(bh) + 1.0 / len(ch_))
             num += w * (np.mean(bh) - np.mean(ch_))
@@ -1615,8 +1599,13 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
     if grid is None:                 # (시험용으로 정답 격자를 넣을 수 있게)
         grid = beat_grid(gt)
 
+    seen_b = {}                      # 시각 → beat_at (같은 시각을 여러 번 물어봄)
+
     def beats(gap, t):
-        bpm, sc = beat_at(grid, t)
+        v = seen_b.get(t)
+        if v is None:
+            v = seen_b[t] = beat_at(grid, t)
+        bpm, sc = v
         if bpm is None or sc < GRID_MIN_SCORE or gap >= 1e8:
             return None
         return gap / (60000.0 / bpm)
@@ -2626,16 +2615,16 @@ def advise(rep, cfg=None):
 
 
 # ------------------------------------------------------------------ 그래프 아래 패턴 띠
-# 패턴 분류 띠: 노트마다 대표 패턴 하나(_note_pat)로 한 줄에만 들어감 (어느 패턴에도 안 든 노트는 줄 없음)
-# (복잡박자는 다른 패턴 위에 겹쳐 붙는 표시라 따로 한 줄)
+# 패턴 분류 띠: 노트마다 대표 패턴 하나(_note_pat)로 한 줄에만 들어감 (어느 패턴에도 안 든 단타·띄엄띄엄 나오는 동시치기는 맨 아래 "그 밖")
+# (복잡박자는 다른 패턴 위에 겹쳐 붙는 표시라 따로 한 줄. 트리거는 8B면 늘 나오는 노트라 패턴이 아니어서 줄 없음)
 BAND_ROWS = [("폭타", ("stream",), "#4a6fa5"), ("계단", ("stair", "dstair"), "#8a6fd1"),
              ("드르륵", ("drrr",), "#d06a3a"),
              ("트릴", ("trill",), "#3fa7a0"), ("레이저", ("laser",), "#2f8f8a"), ("연타", ("jack",), "#c98b2b"),
              ("알약", ("pill", "pillstream"), "#b0662e"),
              ("동치", ("chord2", "chord3"), "#6b8f3a"),
              ("즈레", ("zure",), "#c2557a"), ("롱잡", ("hold",), "#5f7d8c"), ("롱노트", ("long",), "#4f6470"),
-             ("트리거", ("trigger",), "#7a6a9c"), ("사이드", ("side",), "#6c7a4a"),
-             ("복잡박자", ("mixed",), "#9a8f3a")]
+             ("사이드", ("side",), "#6c7a4a"),
+             ("복잡박자", ("mixed",), "#9a8f3a"), ("그 밖", ("single",), "#565b66")]
 BAND_OVERLAY = ("mixed",)
 
 
@@ -3401,12 +3390,12 @@ def _section_lines(rep, secs=None):
             L.append(("k", "이렇게 고치기" if j_ == 0 else "", "%d) %s" % (j_ + 1, d)))
         src = PAT_SRC.get(s_["key"]) or []
         if src:
-            L.append(("dim", "근거: " + " / ".join(SOURCES[x][1] for x in src if x in SOURCES)))
+            L.append(("src", "구간 %d. %s" % (k + 1, s_["pat"]), src))
     return L
 
 
 def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=None):
-    """코치 창에 보여줄 글: [(스타일, 글)]  스타일 = h(제목) t(소제목) p(본문) k(항목 이름) dim(작게) mono(표)"""
+    """코치 창에 보여줄 글: [(스타일, 글)]  스타일 = h(제목) t(소제목) p(본문) k(항목 이름) dim(작게) mono(표), src(출처: 본문엔 안 보이고 [근거 자료 보기]에만)"""
     L = []
     if not rep:
         return [("h", "분석할 곡이 없어요"),
@@ -3468,7 +3457,7 @@ def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=
         if x["goal"]:
             L.append(("k", "다음 목표", x["goal"]))
         if x["src"]:
-            L.append(("dim", "근거: " + " / ".join(SOURCES[s][1] for s in x["src"] if s in SOURCES)))
+            L.append(("src", x["title"], x["src"]))
     if len(fixes) > 8:
         L.append(("dim", "그 밖에 작은 오답 %d개: %s" % (len(fixes) - 8, ", ".join(x["title"] for x in fixes[8:]))))
     if outs:
@@ -3581,11 +3570,6 @@ def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=
             dwi["med"], (" · 같은 레인 다음 노트가 빨리 오는 곳에서는 간격의 %.0f%%, 절반 넘게 누른 경우 %.0f%%"
                          % (dwi["fast_ratio_med"] * 100, (dwi["long_frac"] or 0) * 100))
             if dwi.get("fast_ratio_med") is not None else "")))
-    L.append(("h", "늘 지키면 좋은 것"))
-    for t, d, s in GENERAL_TIPS:
-        L.append(("t", t))
-        L.append(("p", d))
-        L.append(("dim", "근거: " + " / ".join(SOURCES[k][1] for k in s)))
     L.append(("h", "읽는 법과 한계"))
     L.append(("dim", "패턴은 기록된 노트 도달로 채보를 다시 만들어 나눈 것이라 실제 채보 이름과 조금 다를 수 있어요. "
                      "노트 20개 미만인 패턴은 비교하지 않고, 우연으로 보기 어려운 차이(약 99%)만 오답으로 적어요. "
@@ -3594,8 +3578,24 @@ def report_text(rep, adv, cfg=None, trend=None, title="이 곡", rev=None, pool=
     return L
 
 
-def sources_text():
-    L = [("h", "오답노트의 근거 자료")]
+def tips_text():
+    """[리듬게임 팁 펼치기]: 곡과 상관없는 팁"""
+    L = [("h", "리듬게임 팁 (곡과 상관없이 늘 지키면 좋은 것)")]
+    for t, d, s in GENERAL_TIPS:
+        L += [("t", t), ("p", d), ("src", t, s)]
+    return L
+
+
+def sources_text(lines=()):
+    """[근거 자료 보기]: 이 오답노트의 조언마다 쓴 출처 이름, 그 아래 모든 출처의 요점과 주소"""
+    L = []
+    for h, ls in (("이 오답노트에 쓴 근거", lines), ("리듬게임 팁에 쓴 근거", tips_text())):
+        rows = [r for r in ls if r[0] == "src"]
+        if rows:
+            L.append(("h", h))
+        for _, t, ids in rows:
+            L += [("t", t), ("dim", " / ".join(SOURCES[x][1] for x in ids if x in SOURCES))]
+    L.append(("h", "근거 자료 전체"))
     for k, (desc, name, url) in SOURCES.items():
         L.append(("t", name))
         L.append(("p", desc))
@@ -3633,10 +3633,7 @@ def from_session(ses, start=None, end=None):
     hits = {(str(h[2]), round(h[0], 2)): h[3] for h in hs if h[1] == m}
     arrs = [x for x in arrs if start - 1500 <= x[0] <= end + 500]
     low = [x for x in low if start - 1500 <= x[0] <= end + 500]
-    arrs, hits, nres = rescue_arrs(arrs, low, keys, hits, ses.cfg, m)
-    hits, _ = rematch_free(arrs, keys, hits, ses.cfg, m)
-    arrs, hits, _ = fix_side_swap(arrs, keys, hits, ses.cfg, m)
-    arrs, hits, _, _ = prune_long_tails(arrs, keys, hits, ses.cfg, m)      # 지금 측정은 늘 새 인식 (TRACK_VER)
+    arrs, hits, nres = clean_chart(arrs, low, keys, hits, ses.cfg, m, TRACK_VER)
     js_c = float(ses.cfg.get("judge_setting_ms", 0)) + float(ses.cfg.get("calib_ms", 0.0))
     rep = analyze(arrs, hits, keys, vch, ses.cfg, m, js_c)
     if rep is not None:
@@ -3654,11 +3651,8 @@ def from_song(sg, cfg):
         return None
     hits = {(str(h[2]), round(h[0], 2)): h[3] for h in sg["hits"]}
     js_c = float(sg.get("js", 0.0)) + float(sg.get("calib", 0.0))
-    arrs, hits, nres = rescue_arrs(arrs, sg.get("arrs_low") or [], sg.get("keys") or [], hits, cfg, sg["mode"])
-    hits, _ = rematch_free(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
-    arrs, hits, _ = fix_side_swap(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
-    prune = prune_long_tails if int(sg.get("track_ver", 1)) >= 2 else prune_side_fakes      # 예전 기록에는 가짜가 섞여 있음
-    arrs, hits, _, _ = prune(arrs, sg.get("keys") or [], hits, cfg, sg["mode"])
+    arrs, hits, nres = clean_chart(arrs, sg.get("arrs_low") or [], sg.get("keys") or [], hits, cfg, sg["mode"],
+                                   int(sg.get("track_ver", 1)))
     rep = analyze(arrs, hits, sg.get("keys") or [], sg.get("vchg") or [], cfg, sg["mode"], js_c)
     if rep is not None:
         rep["game"] = sg.get("result")

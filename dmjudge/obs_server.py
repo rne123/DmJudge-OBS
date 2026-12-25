@@ -9,7 +9,6 @@ from __future__ import annotations
 import base64
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_PORT = 8777
 FALLBACK_GEAR_W = 500     # 영역 보정 전이면 1080p 기본 기어 폭으로 계산
@@ -75,10 +74,15 @@ def to_png(canvas, size=None):
     if size is not None and (size[0], size[1]) != (p.shape[1], p.shape[0]):
         interp = cv2.INTER_AREA if size[0] < p.shape[1] else cv2.INTER_LINEAR
         p = cv2.resize(p, (int(size[0]), int(size[1])), interpolation=interp)   # premultiplied 상태로 (가장자리 정확)
-    a = p[..., 3:4]
-    rgb = np.where(a > 1e-6, p[..., :3] / np.maximum(a, 1e-6), 0.0)
-    out = np.concatenate([rgb[..., ::-1], a], axis=2)          # BGRA (straight alpha)
-    out = np.clip(out * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    a = p[..., 3]
+    d, clear = np.maximum(a, 1e-6), a <= 1e-6
+    out = np.empty(p.shape, np.uint8)
+    for i, k in enumerate((2, 1, 0, 3)):                       # BGRA (straight alpha)
+        v = a * 255.0 if k == 3 else p[..., k] / d * 255.0
+        v += 0.5
+        if k != 3:
+            v[clear] = 0.5
+        out[..., i] = np.clip(v, 0, 255, out=v)
     ok, buf = cv2.imencode(".png", out, [cv2.IMWRITE_PNG_COMPRESSION, 1])
     if not ok:
         raise RuntimeError("PNG 변환 실패")
@@ -109,6 +113,8 @@ class _Hub:
 
 
 def _make_handler(hub):
+    from http.server import BaseHTTPRequestHandler       # OBS를 안 쓰면 안 불러옴 (프로그램이 더 빨리 뜨게)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -206,6 +212,7 @@ class ObsIndicator:
     def start(self):
         if self.httpd is not None:
             return True
+        from http.server import ThreadingHTTPServer
         base = int(obs_opts(self.cfg).get("port", DEFAULT_PORT))
         hub = _Hub()
         last_err = None
@@ -256,13 +263,13 @@ class ObsIndicator:
             return
         if not self.start():
             return
+        if self.hub.clients <= 0:
+            self._watched = False
+            return                                # 보는 곳(OBS)이 없으면 그리지 않음 → 부하 없음
         size = obs_size(self.cfg)
         if size != self._size:
             self._size = size
             force = True
-        if self.hub.clients <= 0:
-            self._watched = False
-            return                                # 보는 곳(OBS)이 없으면 그리지 않음 → 부하 없음
         if not self._watched:
             self._watched = True
             force = True                          # 방금 접속했으면 바로 한 장

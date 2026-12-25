@@ -30,7 +30,11 @@ def to_1080(frame):
     h, w = frame.shape[:2]
     gw = int(round(h * 16 / 9))
     x = max(0, (w - gw) // 2)
-    g = frame[:, x:x + gw] if gw <= w else frame
+    if gw <= w + 2:
+        g = frame[:, x:x + gw]
+    else:                                         # 16:10 등 세로가 긴 화면: 게임은 위아래에 검은 띠를 두고 16:9로 나옴
+        gh = int(round(w * 9 / 16))
+        g = frame[(h - gh) // 2:(h - gh) // 2 + gh]
     if g.shape[0] != 1080:
         g = cv2.resize(g, (1920, 1080), interpolation=cv2.INTER_AREA if g.shape[0] > 1080 else cv2.INTER_LINEAR)
     return g
@@ -111,7 +115,8 @@ MISSION_BOX = [(1060, 480, 1215, 522, -1111),    # MAX 100%  (노란 글자, 왼
                (1560, 300, 1675, 340, 1662)]     # BREAK     (빨간 글자)
 
 
-def _read_box(im, box):
+def _read_box(im, box, strict=False):
+    """strict: 숫자 줄에 숫자가 아닌 진한 색(반짝이 효과)이 걸려 있으면 안 읽음 (안 하면 903이 90으로 읽힘)"""
     x0, y0, x1, y1, right = box
     hsv = cv2.cvtColor(im[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
     m = ((hsv[..., 2] > 150) & (hsv[..., 1] > 110)).astype(np.uint8)
@@ -120,6 +125,11 @@ def _read_box(im, box):
                 if st[i, 4] >= 20 and 20 <= st[i, 3] <= 28)          # 글자 높이 23~24 (밑줄·띠는 뺌)
     if not gs or len(gs) > 5:
         return None
+    if strict:
+        a, b = min(g[1] for g in gs), max(g[1] + g[3] for g in gs)
+        if sum(int(st[i, 4]) for i in range(1, n) if st[i, 1] < b and st[i, 1] + st[i, 3] > a) > sum(
+                int(st[i, 4]) for i in range(1, n) if st[i, 4] >= 20 and 20 <= st[i, 3] <= 28) + 20:
+            return None
     if right >= 0:
         if abs(x0 + gs[-1][0] + gs[-1][2] - right) > 6:            # 오른쪽 끝이 제자리여야 결과 화면
             return None
@@ -143,11 +153,18 @@ OPEN_BOX = [(5, 432, 124, 469, -21),              # MAX 100%  (왼쪽 맞춤)
             (469, 250, 584, 287, 572)]            # BREAK
 
 
-def _read_boxes(frame, boxes, need_1080):
+# 일반 결과 화면 가운데 원 둘레의 세 숫자: 왼쪽 표(JUDGEMENT DETAILS)보다 1초 넘게 먼저 나옴.
+# 결과 화면을 빨리 넘기면 표는 못 읽으므로(2026-12-25: 표가 나오고 0.4초 만에 넘김) 그때 대신 씀 (저장된 결과 사진으로 잰 자리)
+FREE_BOX = [(590, 352, 715, 389, -612),           # MAX 100%  (왼쪽 맞춤)
+            (1200, 352, 1325, 389, 1309),         # MAX 1~90% (오른쪽 맞춤)
+            (1060, 170, 1175, 207, 1162)]         # BREAK
+
+
+def _read_boxes(frame, boxes, need_1080, strict=False):
     im = to_1080(frame) if need_1080 else frame
     out = []
     for box in boxes:
-        v = _read_box(im, box)
+        v = _read_box(im, box, strict)
         if v is None:
             return None
         out.append(v)
@@ -157,6 +174,11 @@ def _read_boxes(frame, boxes, need_1080):
 def read_open(frame, need_1080=True):
     """오픈매치 결과 화면이면 [MAX 100%, MAX 1~90%, BREAK] 3개 숫자, 아니면 None"""
     return _read_boxes(frame, OPEN_BOX, need_1080)
+
+
+def read_center(frame, need_1080=True):
+    """일반 결과 화면 가운데의 [MAX 100%, MAX 1~90%, BREAK] 3개 숫자, 아니면 None"""
+    return _read_boxes(frame, FREE_BOX, need_1080, strict=True)
 
 
 def read_mission(frame, need_1080=True):

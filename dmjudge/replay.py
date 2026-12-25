@@ -14,6 +14,7 @@ from tkinter import messagebox, ttk
 import numpy as np
 
 from .analysis import signed
+from .look import FONT, Btn, pal, toggle_kw, window
 
 JUDGES = (("노멀", 125.0 / 3.0), ("하드", 125.0 / 6.0), ("맥스", 125.0 / 12.0))      # 게임이 정한 100% 범위
 RESTART_GAP = 2500.0          # session._trim_song과 같은 값: 이보다 길게 끊긴 곳만 '다시 시작한 자리' 후보
@@ -95,10 +96,10 @@ def build(rep, keys, cfg, js_calib, name=""):
     return d
 
 
-def from_song(sg, cfg, name=""):
-    """[기록 불러오기]의 곡 하나 → Data (못 만들면 None)"""
+def from_song(sg, cfg, name="", report=None):
+    """[기록 불러오기]의 곡 하나 → Data (못 만들면 None). report: 보고서를 주는 함수 (이미 만든 것이 있을 때)"""
     from . import coach
-    rep = coach.from_song(sg, cfg)
+    rep = report() if report else coach.from_song(sg, cfg)
     if not rep:
         return None
     return build(rep, sg.get("keys") or [], cfg, float(sg.get("js", 0.0)) + float(sg.get("calib", 0.0)), name)
@@ -107,7 +108,7 @@ def from_song(sg, cfg, name=""):
 def from_session(ses):
     """방금 끝난 곡 → Data (못 만들면 None)"""
     from . import coach
-    rep, start = coach.from_session(ses)
+    rep, start = ses.coach_ready() or coach.from_session(ses)      # 곡이 끝났을 때 만들어 둔 보고서가 있으면 그것으로
     if not rep:
         return None
     ts = [rep["t0"] + x["t"] for x in rep["notes"]]
@@ -119,7 +120,7 @@ def from_session(ses):
 
 def _note_color(ch, n):
     """채널의 노트 색 (채보 노트와 긴 누름 속에 같이 씀). n: 일반 레인 수. 일반 레인은 게임처럼 흰색·파란색"""
-    return {"S": SIDE, "T": TRIG}.get(ch[0]) or (NOTE2 if ch in BLUE.get(n, ()) else NOTE)
+    return {"S": pal.SIDE, "T": pal.TRIG}.get(ch[0]) or (pal.NOTE2 if ch in BLUE.get(n, ()) else pal.NOTE)
 
 
 def _mmss(t):
@@ -305,7 +306,7 @@ class Player:
 
 
 # ---------------------------------------------------------------- 창
-CBG, NOTE, NOTE2, SIDE, TRIG = "#05080b", "#e8eef5", "#4a7dff", "#3fd0d8", "#f0246f"
+CBG = "#05080b"            # 노트 색은 [설정]의 '노트 색' (look.NOTES)
 BLUE = {4: ("L2", "L3"), 5: ("L2", "L4"), 6: ("L2", "L5")}      # 파란 노트가 내려오는 레인
 WHITE, BAD = "#ffffff", "#b57bff"      # FAST/SLOW 색은 인디케이터 설정을 따름. BAD(보라) = 놓친 노트
 MISS = {"n": "#3f2b5c", "w": "#31214a"}
@@ -320,16 +321,16 @@ FALL_SEC = 753.5 / 0.28 / 1000.0
 class NumBox:
     """화살표·휠·직접 적기로 바꾸는 숫자 칸. val = 지금 값"""
 
-    def __init__(self, parent, rng, val, width, cb, after, FONT, FG):
+    def __init__(self, parent, rng, val, width, cb, after, FONT):
         self.lo, self.hi, self.inc, self.unit = rng
         self.cb = cb
         self.fmt = "%.1f" if self.unit < 1 else "%d"
         self.val = self._fit(val)
         self.var = tk.StringVar(value=self.fmt % self.val)
         b = self.box = tk.Spinbox(parent, from_=self.lo, to=self.hi, increment=self.inc, textvariable=self.var, width=width,
-                                  justify="center", command=(parent.register(self.step), "%d"), bg="#0c0f14", fg=FG,
-                                  buttonbackground="#262a35", insertbackground=FG, relief="flat", font=(FONT, 9), takefocus=0,
-                                  disabledbackground="#15181f", disabledforeground="#565d6b")
+                                  justify="center", command=(parent.register(self.step), "%d"), bg=pal.FIELD, fg=pal.FG,
+                                  buttonbackground=pal.BTN, insertbackground=pal.FG, relief="flat", font=(FONT, 9), takefocus=0,
+                                  disabledbackground=pal.BG, disabledforeground=pal.OFF)
         b.bind("<Up>", lambda e: (self.step("up"), "break")[1])
         b.bind("<Down>", lambda e: (self.step("down"), "break")[1])
         b.bind("<MouseWheel>", lambda e: (self.step("up" if e.delta > 0 else "down"), "break")[1])
@@ -365,7 +366,6 @@ class ReplayWindow:
     FRAME_MS = 8
 
     def __init__(self, app, data):
-        from .ui import BG, DIM, FG, FONT
         self.app, self.d, self.FONT = app, data, FONT
         from .ind_render import fs_color
         io = app.cfg.get("indicator") or {}
@@ -391,25 +391,26 @@ class ReplayWindow:
 
         top = self.top = tk.Toplevel(app.root)
         top.title("리플레이 - %s" % (d.name or d.mode))
-        top.configure(bg=BG)
+        top.configure(bg=pal.BG)
+        window(top)
         sh = top.winfo_screenheight()
         top.geometry("600x%d" % min(900, sh - 120))
         top.minsize(460, 520)
         top.protocol("WM_DELETE_WINDOW", self.close)
-        st = dict(bg=BG, fg=DIM, font=(FONT, 9))
-        bt = dict(bg="#262a35", fg=FG, activebackground="#343a48", activeforeground=FG, relief="flat",
+        st = dict(bg=pal.BG, fg=pal.DIM, font=(FONT, 9))
+        bt = dict(bg=pal.BTN, fg=pal.FG, activebackground=pal.BTN_ON, activeforeground=pal.FG, relief="flat",
                   font=(FONT, 9), padx=8, takefocus=0)
         # 아래쪽 조작 줄들부터 자리를 잡아 창이 짧아도 늘 보이게
-        low = self.low = tk.Frame(top, bg=BG)
+        low = self.low = tk.Frame(top, bg=pal.BG)
         low.pack(side="bottom", fill="x", padx=8, pady=(4, 8))
-        r1 = tk.Frame(low, bg=BG)
+        r1 = tk.Frame(low, bg=pal.BG)
         r1.pack(fill="x")
-        self.btn = tk.Button(r1, text="재생", width=6, command=self.toggle, **bt)
+        self.btn = Btn(r1, text="재생", width=6, command=self.toggle, **bt)
         self.btn.pack(side="left")
-        self.lbl_t = tk.Label(r1, text="", width=13, anchor="e", bg=BG, fg=FG, font=(FONT, 9))
+        self.lbl_t = tk.Label(r1, text="", width=13, anchor="e", bg=pal.BG, fg=pal.FG, font=(FONT, 9))
         self.lbl_t.pack(side="right")
-        sc = dict(orient="horizontal", showvalue=0, bg="#3a4152", troughcolor="#20232c", highlightthickness=0, bd=0,
-                  activebackground="#5a647c", sliderrelief="flat", takefocus=0)
+        sc = dict(orient="horizontal", showvalue=0, bg=pal.KNOB, troughcolor=pal.TRACK, highlightthickness=0, bd=0,
+                  activebackground=pal.OKC, sliderrelief="flat", takefocus=0)
         self.v_pos = tk.DoubleVar(value=0.0)
         self.pos = tk.Scale(r1, from_=0.0, to=d.dur, resolution=0.01, variable=self.v_pos,
                             command=self._on_seek, **sc)
@@ -420,17 +421,16 @@ class ReplayWindow:
         self.strip.bind("<Button-1>", lambda e: self._on_strip(e, 0))
         self.strip.bind("<B1-Motion>", lambda e: self._on_strip(e, 1))
         self.strip.bind("<ButtonRelease-1>", lambda e: self._on_strip(e, 2))
-        rs = self.rs = tk.Frame(low, bg=BG)
+        rs = self.rs = tk.Frame(low, bg=pal.BG)
         rs.pack(fill="x", pady=(4, 0))
         for txt, cb in (("여기부터", lambda: self.mark(0)), ("여기까지", lambda: self.mark(1)),
                         ("구간 지우기", lambda: self.set_section(None))):
-            tk.Button(rs, text=txt, command=cb, **bt).pack(side="left", padx=(0, 4))
+            Btn(rs, text=txt, command=cb, **bt).pack(side="left", padx=(0, 4))
         self.v_loop = tk.IntVar(value=0)
-        tk.Checkbutton(rs, text="반복", variable=self.v_loop, command=self._resound, bg=BG, fg=FG, selectcolor="#1b1e27",
-                       activebackground=BG, activeforeground=FG, font=(FONT, 9), takefocus=0, bd=0).pack(side="left", padx=4)
+        tk.Checkbutton(rs, text="반복", variable=self.v_loop, command=self._resound, **toggle_kw(rs)).pack(side="left", padx=4)
         self.lbl_sec = tk.Label(rs, text="", **st)
         self.lbl_sec.pack(side="left")
-        r2 = self.r2 = tk.Frame(low, bg=BG)
+        r2 = self.r2 = tk.Frame(low, bg=pal.BG)
         r2.pack(fill="x", pady=(6, 0))
 
         def combo(parent, text, vals, val, w, cb):
@@ -445,7 +445,7 @@ class ReplayWindow:
         def slider(parent, text, lo, hi, res, val, fmt, cb, length=90):
             tk.Label(parent, text=text, **st).pack(side="left")
             v = tk.DoubleVar(value=max(lo, min(hi, val)))
-            lb = tk.Label(parent, text=fmt % v.get(), width=6, anchor="w", bg=BG, fg=FG, font=(FONT, 9))
+            lb = tk.Label(parent, text=fmt % v.get(), width=6, anchor="w", bg=pal.BG, fg=pal.FG, font=(FONT, 9))
             tk.Scale(parent, from_=lo, to=hi, resolution=res, variable=v, length=length,
                      command=lambda _: (lb.configure(text=fmt % v.get()), cb()), **sc).pack(side="left", padx=3)
             lb.pack(side="left", padx=(0, 8))
@@ -454,7 +454,7 @@ class ReplayWindow:
         def num(parent, text, unit, rng, val, w, cb):
             if text:
                 tk.Label(parent, text=text, **st).pack(side="left")
-            x = NumBox(parent, rng, val, w, cb, self.cv_focus, FONT, FG)
+            x = NumBox(parent, rng, val, w, cb, self.cv_focus, FONT)
             x.box.pack(side="left", padx=(3, 1))
             lb = tk.Label(parent, text=unit, **st)
             lb.pack(side="left", padx=(0, 10))
@@ -471,12 +471,12 @@ class ReplayWindow:
         self.n_fall, self.lb_fall = num(r2, "노트 배속", "", FALL, v, 5, self._on_fall)
         self.v_th = slider(r2, "단노트 기준", 60, 400, 10, float(o.get("tap_ms", 150)), "%.0fms", self.draw, 56)
         self._on_fall()
-        r3 = tk.Frame(low, bg=BG)
+        r3 = tk.Frame(low, bg=pal.BG)
         r3.pack(fill="x", pady=(4, 0))
         self.v_snd = combo(r3, "클랩음", SOUNDS, o.get("sound", "채보"), 7, self._resound)
         self.v_kind = combo(r3, "소리", KINDS, o.get("kind", KINDS[0]), 9, self._on_kind)
         self.v_vol = slider(r3, "크기", 0, 100, 5, float(o.get("vol", 50)), "%.0f%%", self._resound, 70)
-        r3 = tk.Frame(low, bg=BG)
+        r3 = tk.Frame(low, bg=pal.BG)
         r3.pack(fill="x", pady=(4, 0))
         self.v_scale = combo(r3, "음계", tuple(SCALES), o.get("scale", "도레미"), 9, self._on_kind)
         self.cb_scale = r3.winfo_children()[-1]
@@ -484,7 +484,7 @@ class ReplayWindow:
         self.cb_shape = r3.winfo_children()[-1]
         self.n_loop, _ = num(r3, "", "개마다 반복", (1, 16, 1, 1), o.get("loop", 8), 4, self._on_kind)
         self._pitch_state()
-        r4 = tk.Frame(low, bg=BG)
+        r4 = tk.Frame(low, bg=pal.BG)
         r4.pack(fill="x", pady=(4, 0))
         js = list(JUDGES)
         if all(abs(j[1] - d.win) > 0.5 for j in js):
@@ -493,7 +493,7 @@ class ReplayWindow:
         cur = min(self.wins, key=lambda k: abs(self.wins[k] - d.win))
         self.v_win = combo(r4, "100% 범위", list(self.wins), cur, 15, self._on_win)
         self.v_txt = combo(r4, "FAST/SLOW·ms", ("켬", "끔"), o.get("text", "켬"), 4, self.draw)
-        r5 = tk.Frame(low, bg=BG)
+        r5 = tk.Frame(low, bg=pal.BG)
         r5.pack(fill="x", pady=(4, 0))
         info = "%s · 복원한 노트 %d" % (d.mode, len(d.notes))
         if d.game:
@@ -501,13 +501,13 @@ class ReplayWindow:
         if d.cut:
             info += " · 다시 시작하기 전 %d개는 뺐어요" % d.cut
         tk.Label(r5, text=info, **st).pack(side="left")
-        lg = self.lg = tk.Frame(low, bg=BG)
+        lg = self.lg = tk.Frame(low, bg=pal.BG)
         lg.pack(fill="x", pady=(6, 0))
-        for col, txt in ((WHITE, "100% 안·맞는 노트 없음"), (self.fast, "빨리(FAST)"), (self.slow, "늦게(SLOW)"), (BAD, "놓친 노트")):
-            tk.Label(lg, text="□", bg=BG, fg=col, font=(FONT, 11, "bold")).pack(side="left")
+        for col, txt in ((pal.FG if pal.light else WHITE, "100% 안·맞는 노트 없음"), (self.fast, "빨리(FAST)"), (self.slow, "늦게(SLOW)"), (BAD, "놓친 노트")):
+            tk.Label(lg, text="□", bg=pal.BG, fg=col, font=(FONT, 11, "bold")).pack(side="left")
             tk.Label(lg, text=txt, **st).pack(side="left", padx=(1, 8))
         tk.Label(lg, text="채워진 노트 = 채보", **st).pack(side="left")
-        self.live = tk.Label(top, text="", bg="#101217", fg=FG, font=(FONT, 9), anchor="w", justify="left", padx=8, pady=4)
+        self.live = tk.Label(top, text="", bg=pal.BG, fg=pal.FG, font=(FONT, 9), anchor="w", justify="left", padx=8, pady=4)
         self.live.pack(side="bottom", fill="x", padx=8)
         self.cv = tk.Canvas(top, bg=CBG, highlightthickness=0, takefocus=1)
         self.cv.pack(fill="both", expand=True, padx=8, pady=(8, 4))
@@ -896,7 +896,10 @@ class ReplayWindow:
         for grp in (d.lanes, [c for c in d.wide if c[0] == "S"], [c for c in d.wide if c[0] == "T"]):
             for ch in grp:
                 a, b = X[ch]
-                c0, c1 = {"S": ("#16323f", "#7fd6ff"), "T": ("#3a1526", "#ff6aa0")}.get(ch[0], ("#27303b", "#7ff0d0"))
+                c0, c1 = "#27303b", "#7ff0d0"
+                if ch[0] != "L":                      # 사이드·트리거 칸은 그 노트 색을 어둡게, 누르는 동안 밝게
+                    c1 = _note_color(ch, n)
+                    c0 = _mix(c1, CBG, 0.24)
                 rect(a + 4, y, b - 4, y + 20, fill=c1 if ch in on else c0, width=0)
                 cv.create_text((a + b) / 2, y + 10, text=ch, fill="#06241c" if ch in on else "#7d8798", font=(F, 8))
             y += 26 if grp else 0
@@ -1010,9 +1013,9 @@ def window_class():
     return ReplayWindow
 
 
-def open_song(app, sg, cfg, name=""):
+def open_song(app, sg, cfg, name="", report=None):
     """기록의 곡 하나를 리플레이 창으로"""
-    return _open(app, lambda: from_song(sg, cfg, name))
+    return _open(app, lambda: from_song(sg, cfg, name, report))
 
 
 def open_last(app):

@@ -9,6 +9,7 @@ dxcam(Desktop Duplication)으로 플레이 영역만 캡처한다.
 """
 from __future__ import annotations
 
+import base64
 import math
 import time
 
@@ -19,6 +20,25 @@ def fix_dxcam():
     → 이미 없어진 메모리를 건드려 캡처 프로세스가 0xC0000005로 죽음 (결과 화면을 읽는 곡 끝에 몰림, 12/19~23 기록 82개에 11번).
     손잡이만 버리면 한 번씩만 반납된다. 반환: 고친 것 이름들"""
     done = []
+    try:
+        # '새 화면 없음'은 1초에 1500번쯤 오는 평범한 답인데, comtypes는 그때마다 오류 설명 글까지 만들어 예외를 던짐(70us)
+        # → 같은 함수를 숫자로 답을 받게 부르고, 설명 없는 예외로 바꿔 던짐 (dxcam은 오류 번호만 봄)
+        import comtypes
+        import ctypes
+        from dxcam._libs import dxgi
+        k = [m[1] for m in dxgi.IDXGIOutputDuplication._methods_].index("AcquireNextFrame") + 7      # 앞의 IUnknown 3 + IDXGIObject 4
+        call = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p)(k, "AcquireNextFrame")
+
+        def acquire(self, ms, info, res):
+            hr = call(self, ms, info, res)
+            if hr < 0:
+                timeout = hr & 0xFFFFFFFF == 0x887A0027
+                raise comtypes.COMError(hr, "" if timeout else ctypes.FormatError(hr), (None,) * 5)
+            return hr
+        dxgi.IDXGIOutputDuplication.AcquireNextFrame = acquire
+        done.append("acquire")
+    except Exception:
+        pass
     try:
         from dxcam.core.stagesurf import StageSurface
 
@@ -287,6 +307,23 @@ def fs_pos_of(cfg):
     return p.get("pos") or None if p.get("key") == fs_key(cfg) else None
 
 
+def judge_shape_of(cfg):
+    """저장해 둔 판정선 모양 (없거나 영역이 바뀌었으면 None = 첫 곡에서 배움)"""
+    import numpy as np
+    p = cfg.get("judge_shape") or {}
+    try:
+        a = np.frombuffer(base64.b64decode(p["px"]), np.uint8).reshape(p["dim"]) if p.get("key") == fs_key(cfg) else None
+        return a if a is not None and a.shape == (5, 64, 3) else None
+    except Exception:
+        return None
+
+
+def pack_shape(cfg, band):
+    import numpy as np
+    b = np.clip(np.rint(band), 0, 255).astype(np.uint8)
+    return {"key": fs_key(cfg), "dim": list(b.shape), "px": base64.b64encode(b.tobytes()).decode("ascii")}
+
+
 def _region_and_geom(cfg):
     g = cfg["geometry"]
     pad = 2
@@ -390,8 +427,12 @@ class FrameDump:
 
 
 def _run(q, stop_evt, cfg, cmd_q=None):
+    import cv2
     import dxcam
+    cv2.setNumThreads(1)       # 그림이 작아 나눠 해도 빨라지지 않고, 스레드를 깨우고 기다리는 데 CPU만 더 씀
     fix_dxcam()
+    from queue import Empty
+    from .config import log_error
     from .tracker import FastSlowText, FastSlowFinder, JudgeLineWatch, LaneFinder
 
     region, geom = _region_and_geom(cfg)
@@ -411,7 +452,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     bias = float(cfg.get("capture_bias_ms", 0.0))
     fstext = FastSlowText(geom, fs_pos_of(cfg))            # 게임 FAST/SLOW 글자 (영점 추천용)
     seek = [FastSlowFinder(geom) if cfg.get("fs_seek") else None]      # 글자 자리 찾기: 못 읽은 다음 곡에만
-    jwatch = JudgeLineWatch(geom)                          # 판정선이 사라지면 곡 끝
+    jwatch = JudgeLineWatch(geom, ref=judge_shape_of(cfg))                          # 판정선이 사라지면 곡 끝
     # 진단용 화면 저장은 [설정]의 '진단용 화면 저장'을 켰을 때만 (v0.6.2: 기본 꺼짐).
     # 꺼져 있으면 화면을 모아 두지도 않음 → 프레임마다 복사·압축 저장 부담 없음
     def make_dumper(n_files=40):
@@ -439,25 +480,32 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     grabber.start()
     seq, skipped = 0, 0
     # 곡 끝 → 결과 화면 숫자 읽기: 노트(확실한 도달)가 100개 넘게 나온 뒤 1.5초 넘게 끊기면 0.4초마다 전체 화면 확인
-    from .gamewin import game_in_front
-    from .result_ocr import read as read_result, read_mission, read_open, read_ladder, read_judge_badge
+    from .gamewin import game_in_front, mine_over_game
+    from .result_ocr import read as read_result, read_mission, read_open, read_center, read_ladder, read_judge_badge, to_1080
     rs = {"n": 0, "last": None, "next": 0.0, "prev": None, "jtry": 0, "jwait": False, "cover": None,
-          "m100": None, "told": False, "g": 0, "r": 0, "vals": None, "tdue": None, "tn": 0}
+          "m100": None, "told": False, "g": 0, "r": 0, "vals": None, "tdue": None, "tn": 0,
+          "mid": None, "midp": None, "mids": 0.0, "lad": None}         # 결과 화면 가운데 세 숫자: (멈춘 값, 화면, 가린 창) / 바로 앞에 읽은 값 / 마지막으로 보인 시각
 
     # 분석기 창이 결과 화면 숫자 자리를 가리는지 (1080p 기준 칸): 일반 결과 = 왼쪽 JUDGEMENT DETAILS,
     # 미션 결과 = 오른쪽 원 둘레의 MAX 100% · MAX 1~90% · BREAK. 가린 칸은 읽지 않고 '창을 옮겨 주세요'라고 알림 (rhid).
     # 예전에는 읽는 동안 분석기 창을 화면 캡처에서 숨겼는데, 보안 프로그램이 의심할 만한 동작이라 v0.6.7에서 없앰
-    NUM_AREAS = ((60, 260, 450, 660), (1050, 290, 1830, 540), (0, 240, 740, 480))
+    # 칸은 result_ocr가 실제로 읽는 숫자 자리 그대로 (가운데 빈 곳을 가린 창 때문에 안 읽지 않게)
+    from .result_ocr import MISSION_BOX, OPEN_BOX, FREE_BOX, X0, X1, Y0, Y1
+    NUM_AREAS = [[(X0, Y0, X1, Y1)]] + [[b_[:4] for b_ in bs] for bs in (MISSION_BOX, OPEN_BOX, FREE_BOX)]
+
+    def cover_now():
+        """게임 화면을 가리는 분석기 창의 위치. 창이 게임보다 뒤에 있으면 None"""
+        return rs["cover"] if rs["cover"] and mine_over_game() else None
 
     def cover_areas():
-        """(일반 결과 숫자를 가림, 미션 결과 숫자를 가림, 오픈매치 결과 숫자를 가림)"""
-        c = rs["cover"]
+        """(일반 결과 숫자를 가림, 미션 결과 숫자를 가림, 오픈매치 결과 숫자를 가림, 일반 결과 가운데 숫자를 가림)"""
+        c = cover_now()
         if not c:
-            return False, False, False
+            return False, False, False, False
         x, y, w, h, sw, sh = c
         k = 1920.0 / max(1.0, float(sw))
         x0, y0, x1, y1 = x * k, y * k, (x + w) * k, (y + h) * k
-        return tuple(bool(x0 < a1 and a0 < x1 and y0 < b1 and b0 < y1) for a0, b0, a1, b1 in NUM_AREAS)
+        return tuple(any(x0 < a1 and a0 < x1 and y0 < b1 and b0 < y1 for a0, b0, a1, b1 in ar) for ar in NUM_AREAS)
     # 래더·버서스: 곡 첫 노트 때 전체 화면 한 장으로 'HARD JUDGEMENT' 띠 확인 (곡마다 최대 3번, 프레임 1장만 씀)
     J_AT = (1, 40, 120)
 
@@ -472,6 +520,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             try:
                 kind = read_judge_badge(full)
             except Exception:
+                log_error("판정 띠 읽기")
                 kind = None
             if kind is not None:
                 q.put(("judge", kind, time.perf_counter() * 1000.0))
@@ -506,7 +555,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                 elif cmd[0] == "resultwatch":
                     # 캡처가 결과 화면을 읽다가 죽어서 다시 켜짐 → 새 캡처도 바로 결과 화면을 찾게 (곡 끝 상태를 이어받음)
                     rs["n"] = max(rs["n"], 100)
-                    rs["last"] = time.perf_counter() * 1000.0 - 1500.0
+                    rs["last"] = time.perf_counter() * 1000.0 - 4000.0
                 elif cmd[0] == "fsseek":               # 지난 곡에서 게임 글자를 못 읽음 → 다음 곡에서 자리 찾기
                     if seek[0] is None:
                         seek[0] = FastSlowFinder(geom)
@@ -523,11 +572,15 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                 elif cmd[0] == "reopen":
                     # 버려진 도달이 키 입력과 맞음(본체 판단) → 곡이 시작된 것: 다시 받는다
                     if jwatch.reopen():
+                        if not use_mid(time.perf_counter() * 1000.0, late=True):
+                            drop_pics(True)
                         q.put(("songstart", cmd[1] if len(cmd) > 1 else 0.0, "keys"))
                         det["sent"], det["new"] = None, True
                         rs["jtry"], rs["jwait"] = 0, False
-        except Exception:
+        except Empty:
             pass
+        except Exception:
+            log_error("캡처 명령")
 
     def check_title():
         """이름을 못 읽은 결과 화면이 아직 떠 있으면 한 장 더 보냄. 다음 곡 노트가 나왔거나 화면이 바뀌었으면 그만둠"""
@@ -549,23 +602,86 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         grabber.full = None
         rs["tn"] += 1
         try:
-            same = game_in_front() and rs["vals"] in (read_result(full), read_open(full))
+            small = to_1080(full)
+            same = game_in_front() and rs["vals"] in (read_result(small, False), read_open(small, False), read_center(small, False))
         except Exception:
             same = False
         if same:
-            q.put(("title", full))
+            q.put(("title", full, cover_now()))
             rs["tdue"] = None
         elif rs["tn"] < 6:                        # 화면이 바뀌는 중이거나 잠깐 다른 창: 두 번 더
             rs["tdue"] = now + 1000.0
         else:
             rs["tdue"] = rs["vals"] = None
 
+    pics = {"b": [], "next": 0.0}              # 결과를 아직 못 읽은 화면들 (JPEG, 최대 6장): 끝내 못 읽으면 왜 못 읽었는지 보려고 남김
+
+    def keep_pic(full, now):
+        """곡 끝 4초 뒤부터 2초마다 한 장. [기록 저장]이 켜져 있고 게임이 앞에 있을 때만 (부르는 쪽에서 확인)"""
+        if not rec["on"] or len(pics["b"]) >= 6 or now < pics["next"] or now - rs["last"] < 4000.0:
+            return
+        import cv2
+        pics["next"] = now + 2000.0
+        try:
+            ok, b = cv2.imencode(".jpg", full, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                pics["b"].append(b.tobytes())
+        except Exception:
+            log_error("못 읽은 화면 남기기")
+
+    def drop_pics(send):
+        b, pics["b"], pics["next"] = pics["b"], [], 0.0
+        if send and b:
+            q.put(("upics", b))
+
+    def new_song():
+        """곡이 끝남: 다음 곡의 버튼을 새로 알아내서 알림"""
+        det.update(sent=None, ok=False, new=False)
+        if finder is not None:
+            finder.reset()
+
+    def done(kind, vals, full, opened, now, cover, late=False):
+        """결과 확정 → 본체에 알림. late: 다음 곡이 이미 시작됨 (판정선 상태는 건드리지 않음)"""
+        drop_pics(False)
+        closed = False
+        if not late:
+            closed = jwatch.close()
+            shape = jwatch.keep()
+            if shape is not None:
+                q.put(("jline", pack_shape(cfg, shape)))
+        if closed:                              # 판정선으로 곡 끝을 못 알아챈 판
+            q.put(("songend", now))
+            new_song()
+        q.put((kind, vals, now, full if rec["on"] else None, opened, cover))
+        if closed and not jwatch.shape_ok() and jwatch.reopen():
+            # 판정선 모양을 믿을 수 없으면 다음 곡 시작을 그것으로 못 알아챔(앞부분 노트가 버려짐) → 기다리지 않고 바로 새 곡으로
+            q.put(("songstart", now, "result"))
+            det["new"] = True
+        rs["vals"], rs["tdue"] = vals if kind == "result" else None, None
+        rs["n"], rs["prev"], rs["jtry"] = 0, None, 0
+        rs["m100"], rs["told"] = None, False
+        rs["mid"] = rs["midp"] = None
+
+    def use_mid(now, late=False):
+        """왼쪽 표를 읽기 전에 결과 화면을 넘김 → 가운데에서 두 번 같게 읽어 둔 세 숫자로 확정"""
+        m, rs["mid"], rs["midp"] = rs["mid"], None, None
+        if m is None:
+            return False
+        done("result", m[0], m[1], True, rs["mids"], m[2], late)      # 화면을 본 때: 확정을 다음 곡이 시작된 뒤에 해도 앞 판의 결과로
+        return True
+
     def check_result():
         now = time.perf_counter() * 1000.0
-        if rs["n"] < 100 or rs["last"] is None or now - rs["last"] < 1500.0:
+        if rs["n"] < 100 or rs["last"] is None or now - rs["last"] < (1500.0 if jwatch.ended else 4000.0):
+            return                                # 치는 중 잠깐 쉬는 곳에서는 전체 화면을 찍지 않는다 (찍는 동안 노트 시각이 밀림)
+        if rs["mid"] is not None and now - rs["mids"] > 1500.0:
+            use_mid(now)
             return
         if now - rs["last"] > 120000.0:          # 2분 넘게 결과 화면을 못 찾으면 포기
             q.put(("rstat", rs["g"], rs["r"]))
+            if use_mid(now):
+                return
+            drop_pics(True)
             q.put(("rfail", now, rs["n"]))      # 본체가 '결과 화면을 못 읽었어요' 안내 (v0.6.2)
             rs["n"], rs["jtry"] = 0, 0
             rs["m100"], rs["told"] = None, False
@@ -573,7 +689,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         full = None
         if grabber.full is not None:
             full, grabber.full = grabber.full, None
-        cn, cm, co = cover_areas()
+        cn, cm, co, cc = cover_areas()
         if (cn or co) and not rs["told"] and now - rs["last"] > 10000.0:
             rs["told"] = True                     # 10초가 지나도 못 읽음: 창이 왼쪽 숫자 자리에 있다고 알림
             q.put(("rhid", now, "왼쪽"))
@@ -591,30 +707,50 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         kind = "result"
         vals, opened = None, False
         try:
+            small = to_1080(full)                 # 한 번만 줄여 같이 씀 (1440p·4K는 줄이는 데 시간이 걸림)
             # 분석기 창이 가린 칸은 읽지 않는다 (창 글자를 숫자로 잘못 읽지 않게)
             if not cn:
-                vals = read_result(full)
+                vals = read_result(small, False)
             if vals is None and not cm:
-                vals = read_mission(full)          # 미션 모드 결과 화면 (MAX 100% / 1~90% / BREAK만)
+                vals = read_mission(small, False)          # 미션 모드 결과 화면 (MAX 100% / 1~90% / BREAK만)
             if vals is None and not co:
-                vals = read_open(full)             # 오픈매치 결과 화면 (숫자 종류는 미션과 같지만 보통 곡)
+                vals = read_open(small, False)             # 오픈매치 결과 화면 (숫자 종류는 미션과 같지만 보통 곡)
                 opened = vals is not None
             if vals is None:
-                lv = read_ladder(full)             # 래더 대기 화면 (라운드 점수만)
+                lv = read_ladder(small, False)             # 래더 대기 화면 (라운드 점수만)
                 if lv is not None:
                     kind, vals = "lresult", lv
         except Exception:
+            log_error("결과 화면 읽기")
             vals = None
         rs["g"] += 1
+        mid = None
+        if kind == "result" and not opened and (vals is None or len(vals) == 12) and not cc:
+            try:
+                mid = read_center(small, False)
+            except Exception:
+                log_error("결과 가운데 숫자 읽기")
+        if mid is not None:
+            if mid == rs["midp"]:
+                rs["mid"] = (mid, full, cover_now())
+            elif rs["mid"] is not None and rs["mid"][0] != mid:
+                rs["mid"] = None                  # 아직 올라가는 중이던 값: 새 값이 두 번 나올 때까지 모르는 것으로
+            rs["midp"], rs["mids"] = mid, now
+            if vals is None:
+                rs["prev"] = None
+                rs["next"] = now + 200.0          # 곧 표가 나오거나 화면이 넘어감: 조금 더 자주 봄
+                rs["r"] += 1
+                return
         rs["r"] += vals is not None
         if vals is None:
             rs["prev"] = None
+            keep_pic(full, now)
             if cm and not rs["told"]:
                 # 미션 결과 화면인지: 창에 안 가린 왼쪽 MAX 100% 숫자(노란 글자)가 두 번 연속 같은 값으로 읽히면
                 # (숫자가 올라가는 애니메이션이 끝남) 창이 나머지 숫자를 가린 것
                 try:
-                    from .result_ocr import MISSION_BOX, _read_box, to_1080
-                    m100 = _read_box(to_1080(full), MISSION_BOX[0])
+                    from .result_ocr import MISSION_BOX, _read_box
+                    m100 = _read_box(small, MISSION_BOX[0])
                 except Exception:
                     m100 = None
                 if m100 and m100 == rs["m100"]:
@@ -622,12 +758,18 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                     q.put(("rhid", now, "오른쪽"))
                 rs["m100"] = m100
             return
-        if vals == rs["prev"]:                  # 숫자가 올라가는 애니메이션이 끝나 두 번 연속 같을 때 확정
-            q.put((kind, vals, now, full if rec["on"] else None, opened))
-            rs["vals"], rs["tdue"] = vals if kind == "result" else None, None
-            rs["n"], rs["prev"], rs["jtry"] = 0, None, 0
-            rs["m100"], rs["told"] = None, False
+        if kind == "lresult" and (vals["round"], vals["L"], vals["R"]) == rs["lad"]:
+            return                                # 앞 라운드 점수 줄이 그대로 보임: 이번 라운드 점수가 아직 안 나옴
+        # 확정: 표와 가운데 숫자가 서로 맞으면 한 화면으로 충분, 하나만 보이면 두 번 연속 같을 때.
+        # 서로 다르면 합이 작은 쪽이 틀린 것 (올라가는 중이거나 다른 창에 앞자리가 잘린 값은 늘 작음)
+        ref = None if len(vals) != 12 else mid or (rs["mid"][0] if rs["mid"] is not None else None)
+        if (ref is not None and ref == [vals[0], sum(vals[1:11]), vals[11]]) or (
+                vals == rs["prev"] and (ref is None or sum(ref) <= sum(vals))):
+            if kind == "lresult":
+                rs["lad"] = (vals["round"], vals["L"], vals["R"])
+            done(kind, vals, full, opened, now, cover_now())
         else:
+            rs["mids"] = now
             rs["prev"] = vals
 
     hb_sent = [0.0]
@@ -688,6 +830,15 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                 for tv, v0, v1 in tr.vchanges:
                     q.put(("vchg", lanes, tv, v0, v1))
                 tr.vchanges = []
+            s2 = getattr(tr, "second", None)
+            if s2 is not None and s2.wipes:              # 보이던 노트가 한꺼번에 사라짐 (빠른 재시작일 수 있음)
+                for tw in s2.wipes:
+                    q.put(("wipe", tw))
+                s2.wipes = []
+            if s2 is not None and s2.jumps:              # 멈칫한 뒤 따라잡음
+                for tw in s2.jumps:
+                    q.put(("jump", tw))
+                s2.jumps = []
             pr = tr.predictions(t)
             if (pr or evs) and not gate:
                 # (게임 FAST/SLOW 글자가 떠 있어도 예상은 안 틀어짐: 글자를 그려 넣은 화면과 비교해 99%가 0.1ms 안)
@@ -697,16 +848,19 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             covered = jwatch.cover_from(getattr(tr0_, "last_blobs", ()), t)
             jev = jwatch.feed(frame, t, got, covered, n_gated)
         except Exception:
+            log_error("판정선 보기")
             jev = None
         if jev == "end":
             q.put(("songend", t))
-            det.update(sent=None, ok=False, new=False)               # 다음 곡의 버튼을 새로 알아내서 알림
-            if finder is not None:
-                finder.reset()
+            new_song()
             if rs["n"] >= 100 and rs["last"] is not None:      # 결과 화면 확인을 바로 시작
                 rs["last"] = min(rs["last"], time.perf_counter() * 1000.0 - 1500.0)
         elif jev == "start":
+            if not use_mid(time.perf_counter() * 1000.0, late=True):      # 앞 곡 결과가 남아 있으면 새 곡을 알리기 전에 먼저
+                drop_pics(True)                       # 앞 곡 결과를 못 읽은 채 다음 곡이 시작됨
             q.put(("songstart", t, jwatch.start_kind))
+            if rs["last"] is not None:
+                rs["last"] = max(rs["last"], time.perf_counter() * 1000.0)
             det["sent"], det["new"] = None, True       # 새 곡이 시작됨: 알아낸 버튼을 바로 알림
             q.put(("rstat", rs["g"], rs["r"]))        # 앞 곡 결과 화면을 몇 번 찍고 몇 번 읽었는지 (진단용)
             rs["g"] = rs["r"] = 0
@@ -741,6 +895,8 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             lag = (round(lags[len(lags) // 2], 2), round(lags[int(len(lags) * 0.95)], 2)) if lags else (None, None)
             q.put(("cap", fps, tr0.speed or 0.0, tr0.head_h, p95, skipped) + lag)
             n, t_rep, proc, skipped = 0, now, [], 0
+    use_mid(time.perf_counter() * 1000.0)        # 가운데 숫자는 읽어 두었는데 확정 전에 꺼짐
+    q.put(("bye",))
     grabber.stop = True
     grabber.th.join(timeout=1)
     try:
