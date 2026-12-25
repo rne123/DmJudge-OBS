@@ -292,8 +292,13 @@ class NoteTracker:
                 if hl and c.get(("trig" if k_ == "t" else "side") + "_sv") and ok.any():
                     # 바꾼 색이 일반 노트와 비슷할 때: 떨어진 일반 노트 두 개(L1+L3)는 반폭 노트가 아님.
                     # 반폭 노트라면 모든 레인에 그 색이 보이거나 다른 노트가 덮고 있어야 함
+                    # 이어진 줄의 절반 넘게 그럴 때만 뺌: 긴 몸통 위에 글자가 겹친 몇 줄 때문에 몸통이 둘로 잘리지 않게
+                    whole = np.ones(rows, bool)
                     for lc_, f_, nd, bs in zip(lc3, hl["full"], hl["need"], self._count(bright[c0:c1] & ~sub, hl["ispan"])):
-                        ok &= (lc_ >= 0.3 * f_) | (bs >= nd)
+                        whole &= (lc_ >= 0.3 * f_) | (bs >= nd)
+                    for a_, b_ in zip(*_edges(ok)):
+                        if 2 * np.count_nonzero(whole[a_:b_]) < b_ - a_:
+                            ok[a_:b_] &= whole[a_:b_]
                 hz = None
                 if hl:
                     # 반폭 노트 위에 일반 노트가 겹친 줄: 반폭 노트 색이 레인 하나를 가장자리까지 꽉 채우고

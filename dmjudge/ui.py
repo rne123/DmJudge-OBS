@@ -535,11 +535,13 @@ class App(GraphDraw):
         self.root, self.cfg, self.ses, self.ctrl = root, cfg, session, ctrl
         self.bind_req = None
         self.tut = None                # 튜토리얼 화면 (떠 있을 때만)
+        from .update import Updater
+        self.upd, self.upd_box, self._upd_seen, self._upd_wait = Updater(cfg), None, None, False
         self.indicator = None          # 게임 위 오버레이 (일반판만)
         self.obs = None                # OBS 브라우저 소스
         from .edition import is_obs, is_personal
         self.obs_edition = is_obs()
-        self._restart_job = None
+        self._restart_job, self._closed = None, False
         self._cfg_last = {}
         self._graph_key = self._graph_ref = None
         self._tree_ref = self._tree_win = None
@@ -585,6 +587,12 @@ class App(GraphDraw):
         self._build()
         numeric_only(root)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(4000, self._upd_tick)
+        r = self.upd.result
+        if r:
+            self.set_status(msg="업데이트하지 못해서 원래 버전 그대로예요. (%s)" % r.get("why", "") if not r.get("ok") else
+                            "새 버전이 제대로 안 켜져서 이전 버전 v%s(으)로 되돌렸어요." % r["to"] if r.get("auto") else
+                            "이전 버전 v%s(으)로 돌아왔어요." % r["to"] if r.get("back") else "v%s(으)로 업데이트했어요." % r["to"])
 
     def _style(self):
         """표·고르는 칸·스크롤 막대의 색 (색 조합을 바꾸면 다시 부름)"""
@@ -718,8 +726,16 @@ class App(GraphDraw):
         top.pack(fill="x", padx=16, pady=(12, 0))
         self.lbl_page = self._lbl(top, "", 17, True, anchor="w")
         self.lbl_page.pack(side="left")
+        self.upd_box = None
+        self.btn_upd = Btn(top, "\uea8f", self.on_upd, font=(look.ICONS, 12), padx=8, pady=6, bg=pal.BG)       # 종 그림
+        self.btn_upd.pack(side="right", padx=(6, 0))
+        self.upd_dot = tk.Canvas(self.btn_upd, width=9, height=9, bg=pal.BG, highlightthickness=0, bd=0, cursor="hand2")
+        self.upd_dot.create_oval(0, 0, 8, 8, fill="#ff4d4f", outline="#ff4d4f")
+        self.upd_dot.bind("<ButtonRelease-1>", lambda e: self.on_upd())
         self.btn_tut = self._btn(top, "튜토리얼 보기", self.on_tutorial, primary=not self.started())
         self.btn_tut.pack(side="right")
+        self._upd_seen = None
+        self._upd_paint()
         ln = tk.Frame(r, bg=pal.BG)
         ln.pack(fill="x", padx=16, pady=(1, 8))
         self.lbl_dot = self._lbl(ln, "●", 9, fg=pal.OFF)
@@ -1286,8 +1302,9 @@ class App(GraphDraw):
         for txt, var, cmd in (("어두운 노트", self.var_dark, self.on_dark), ("동그란 노트", self.var_ring, self.on_ring),
                               ("판정 이펙트가 큰 스킨", self.var_big, self.on_big)):
             f.add(self._ck(f, txt, var, cmd), 0, 12)
-        r = self._row(b, "사이드·트리거 색")
-        r.pack_configure(pady=(10, 0))
+        w = self._widerow = tk.Frame(b, bg=pal.CARD)              # 튜토리얼이 이 칸을 짚음
+        w.pack(fill="x", pady=(6, 0))
+        r = self._row(w, "사이드·트리거 색")
         self._wide_sw = {}
         for k, name in (("S", "사이드"), ("T", "트리거")):
             self._wide_sw[k] = s = tk.Button(r, text=name, width=7, font=(FONT, 9), bd=0, relief="flat", cursor="hand2",
@@ -1296,7 +1313,7 @@ class App(GraphDraw):
         self.btn_wide = self._btn(r, "게임에서 읽기", self.on_wide_read)
         self.btn_wide.pack(side="left", padx=(6, 6))
         self._btn(r, "기본 색", lambda: self.set_wide(None)).pack(side="left")
-        self.lbl_wide = self._para(b, self.WIDE_TIP)
+        self.lbl_wide = self._para(w, self.WIDE_TIP)
         self.lbl_wide.pack(fill="x")
         self._wide_job = None
         self._paint_wide()
@@ -1313,6 +1330,8 @@ class App(GraphDraw):
         self._ck(b, "디맥냥이 창을 항상 위에", self.var_top, self.on_topmost).pack(anchor="w")
         self.var_focus = tk.IntVar(value=1 if self.cfg.get("focus_only", True) else 0)
         self._ck(b, "게임 창이 맨 앞일 때만 키 기록 (켜 두는 게 좋아요)", self.var_focus, self.on_focus_only).pack(anchor="w")
+        self.var_upd = tk.IntVar(value=1 if self.cfg.get("update_check", True) else 0)
+        self._ck(b, "새 버전이 나오면 알려주기", self.var_upd, self.on_upd_check).pack(anchor="w")
         df = tk.Frame(b, bg=pal.CARD)
         df.pack(anchor="w")
         self.var_diag = tk.IntVar(value=1 if self.cfg.get("diag_8b") else 0)
@@ -1852,7 +1871,135 @@ class App(GraphDraw):
             return
         self.ctrl.preview()
 
+    # ------------------------------------------------------------ 새 버전 알림 (오른쪽 위 종)
+    def _upd_paint(self):
+        """상태가 바뀌었을 때만 빨간 점과 알림 상자를 다시 그림"""
+        u = self.upd
+        key = (u.state, u.dot, u.pct, self._upd_wait)
+        if key == self._upd_seen:
+            return
+        self._upd_seen = key
+        if u.dot:
+            self.upd_dot.place(relx=1.0, x=-13, y=4)
+        else:
+            self.upd_dot.place_forget()
+        if self.upd_box is not None:
+            self._upd_open()
+
+    def _upd_tick(self):
+        """켜고 4초 뒤와 6시간마다 새 버전 확인. 치는 중에는 안 함. 일하는 동안만 자주 봄"""
+        u = self.upd
+        try:
+            if u.state == "ready" and not self.ses.in_song():
+                self.on_close()                                # 끝내면서 파일을 바꾸고 다시 켬 (main)
+                return
+            self._upd_wait = u.state == "ready"
+            if (self.cfg.get("update_check", True) and not u.busy and u.state != "ready" and time.time() - u.at > 6 * 3600
+                    and not self.ses.in_song()):
+                u.check()
+            self._upd_paint()
+        except tk.TclError:
+            return
+        self.root.after(250 if u.busy or u.state == "ready" else 2000, self._upd_tick)
+
+    def on_upd(self):
+        if self.upd_box is not None:
+            return self._upd_close()
+        u = self.upd
+        if not u.busy and u.state in ("idle", "latest", "error") and time.time() - u.at > 60.0 and not self.ses.in_song():
+            u.check()
+        self._upd_open()
+        self._upd_seen = (u.state, u.dot, u.pct, self._upd_wait)
+        self.root.after(250, self._upd_watch)
+
+    def _upd_watch(self):
+        """알림 상자가 떠 있는 동안 상태를 따라 그림"""
+        try:
+            if self.upd_box is not None and self.upd_box.winfo_exists():
+                self._upd_paint()
+                self.root.after(250, self._upd_watch)
+        except tk.TclError:
+            pass
+
+    def _upd_close(self):
+        b, self.upd_box = self.upd_box, None
+        if b is not None:
+            b.destroy()
+
+    def _upd_open(self):
+        from .update import VERSION, back_info
+        self._upd_close()
+        u, song = self.upd, self.ses.in_song()
+        b = self.upd_box = tk.Frame(self.root, bg=pal.CARD, highlightthickness=1, highlightbackground=pal.OKC)
+        f = tk.Frame(b, bg=pal.CARD)
+        f.pack(fill="x", padx=16, pady=14)
+        v = (u.info or {}).get("version", "")
+        busy = u.busy or u.state == "ready"
+        head = {"check": "새 버전이 있는지 보는 중이에요", "down": "새 버전을 받는 중이에요  %d%%" % u.pct, "test": "잘 켜지는지 시험하는 중이에요",
+                "ready": "곧 다시 켜져요", "error": "업데이트를 못 했어요", "new": "새 버전 v%s이 나왔어요" % v}.get(u.state, "최신 버전이에요")
+        if u.state == "idle":
+            head = "아직 확인하지 않았어요"
+        self._lbl(f, head, 12, True, anchor="w").pack(fill="x")
+        self._para(f, "지금 버전 v%s" % VERSION, 9).pack(fill="x")
+        if u.state == "error":
+            self._para(f, u.why, 10, fg=pal.FG).pack(fill="x", pady=(6, 0))
+        elif u.state == "ready" and self._upd_wait:
+            self._para(f, "노래가 끝나면 다시 켤게요.", 10, fg=pal.FG).pack(fill="x", pady=(6, 0))
+        elif u.state == "new":
+            for s in [x for x in (u.info.get("notes") or []) if isinstance(x, str)][:6]:
+                self._para(f, "• " + s[:90], 10, fg=pal.FG).pack(fill="x", pady=(4, 0))
+            self._para(f, "설정과 기록은 그대로 남고, 끝나면 저절로 다시 켜져요.", 9).pack(fill="x", pady=(8, 0))
+        if song and not busy:
+            self._para(f, "치는 중에는 업데이트할 수 없어요.", 9, fg=pal.WARN).pack(fill="x", pady=(8, 0))
+        r = tk.Frame(f, bg=pal.CARD)
+        r.pack(fill="x", pady=(12, 0))
+        self._btn(r, "닫기", self._upd_close).pack(side="right")
+        if not busy and not song:
+            if u.info:
+                self._btn(r, "업데이트하기" if u.state != "error" else "다시 해 보기", self.on_upd_go, primary=True).pack(side="right", padx=6)
+            else:
+                self._btn(r, "다시 확인", u.check).pack(side="right", padx=6)
+            j = back_info()
+            if j:
+                self._btn(r, "이전 버전 v%s(으)로" % j["from"], self.on_upd_back).pack(side="left")
+        b.place(relx=1.0, x=-14, y=56, anchor="ne", width=380)
+        b.lift()
+
+    def on_upd_go(self):
+        if not self.ses.in_song():
+            self.upd.get()
+            self._upd_kick()
+
+    def on_upd_back(self):
+        if not self.ses.in_song():
+            self.upd.back()
+            self._upd_kick()
+
+    def _upd_kick(self):
+        self._upd_paint()
+        if not getattr(self, "_upd_fast", False):              # 받는 동안은 0.25초마다
+            self._upd_fast = True
+            self._upd_fast_tick()
+
+    def _upd_fast_tick(self):
+        u = self.upd
+        if u.busy or u.state == "ready":
+            self._upd_paint()
+            if u.state == "ready" and not self.ses.in_song():
+                return self.on_close()
+            self.root.after(250, self._upd_fast_tick)
+        else:
+            self._upd_fast = False
+            self._upd_paint()
+
+    def on_upd_check(self):
+        self.cfg["update_check"] = bool(self.var_upd.get())
+        self.ctrl.save_cfg()
+
     def on_close(self):
+        if self._closed:
+            return
+        self._closed = True
         self.cfg["ui"]["geometry"] = self.root.geometry()
         self.ctrl.save_cfg()
         self.ctrl.shutdown()
