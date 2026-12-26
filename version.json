@@ -1,18 +1,18 @@
 {
- "version": "0.7.2",
+ "version": "0.7.3",
  "notes": [
-  "종을 누르면 [깃허브로 가기]로 직접 받을 수도 있어요",
-  "새 버전이 나오면 오른쪽 위 종으로 알려주고 저절로 업데이트해요"
+  "사이드·트리거 색을 하나로 합쳤어요. [색]에서 바꾸면 노트 찾기와 리플레이가 같이 바뀌어요",
+  "리플레이 색만 따로 골라 두었다면 게임과 같은 색으로 한 번 다시 골라 주세요"
  ],
- "bytes": 1837447,
+ "bytes": 1838959,
  "files": {
   "COACH.md": "37a699e7405657f7d127f9db7857ee183767ca9a306ddbe775559ce59ea39c57",
   "INSTALL.bat": "c87e3e4f7abbc809cfdb8496c8f36732d0db7f1441d053416b2d40bb8c58970b",
   "install.ps1": "9f7d6e81203e7534b1cb314146f142cfbe498b57f2dd547a49390c1f5748a151",
   "LICENSE": "1dc4079bd1829793a637fd0c2defd96cc651f8318813fabc8dbf32d63c9c0600",
   "main.py": "2506bedeac89c24b6d01dc2231a6a98cac57c896d47b504a43fdd20f4525a801",
-  "MANUAL.txt": "5e91d516137dcc33ad99e8f0b7c67d25793a125824a6cc96bee0cc160008e582",
-  "README.md": "275fd49700745f51e517c5bca4fb12c5f5ba9a50e692cc643a486dceb52ad6fb",
+  "MANUAL.txt": "875f986f789b71022fab5b69eb1fd4bb6e079676eeae8a2991369c97743c9807",
+  "README.md": "bbac26ce2cb874736da2836824a369e508f51614fad648138e009ee13a28d225",
   "requirements.txt": "f2813a1d9487512cd986123bea9998b15caf41725754df1916eb6c552eba3182",
   "run_dev.bat": "c3c509ca771c01239c2db0188907e723d3db95e3dfbef6ba38de602726c159dc",
   "START.bat": "d72ef2cbd9c2d220fe96a73edc604a350946abeb8b746e07301621000ac16937",
@@ -28,7 +28,7 @@
   "dmjudge/ind_render.py": "863c8bc004f7c5385244c5eeecd496a451a23dca14b1f3b8692c55f470e9bc3c",
   "dmjudge/ind_state.py": "bf914c681b21ed97cda70f32657556b99a7d419d0a4481eec36e150f50cb13ad",
   "dmjudge/keys_win.py": "9625db28869d29667f9950dac82ed72d022b173a5c1dc3a87e892ba11452b82a",
-  "dmjudge/look.py": "85db69e15143968ae80c69d7eb1e12bcd908fb29df809f0f1c43b5847d5a326c",
+  "dmjudge/look.py": "a3765ea7f238e3accbaa58ff98412a81c19b7671283193f7d3595b23a3dfd5a3",
   "dmjudge/obs_server.py": "4447ab87c6ccdb51b9f62baa18e92826d7535d331a378ff0ae9ea0342e6161e2",
   "dmjudge/power.py": "2c2c5f83a45777035f137972900bcc2254708d67bc444b96cc05b5abd617b9df",
   "dmjudge/precise.py": "e6e69868ecb9986a8b55eea18b89b23034218504a97a49689f814b7ee7bd1bca",
@@ -40,8 +40,8 @@
   "dmjudge/songs.py": "7132cf5982eaaf18d81d13c063154a2422f8c4dfae9efccc4d47c48e55fcb52d",
   "dmjudge/tracker.py": "2b5937f8c3a2855143f25333022424f222ef7b495ec53c54710bd1d32dc10811",
   "dmjudge/tutorial.py": "b1d154fb4ac75edb8fba070d557839612df0b959dc8e525b380ac364bc690694",
-  "dmjudge/ui.py": "295c03e9ab31f6d87f625418aa0c323afbe7db062d8904f4a4092bf44a6f9ea6",
-  "dmjudge/update.py": "9972e3fca1f0174765dccc855515139f6bea5c1c5441f31110a45daf02300223",
+  "dmjudge/ui.py": "b903b5d412e4bb5d835b4e9e9d18ac64408a817585a893c05b486c4d9b73c3f4",
+  "dmjudge/update.py": "e6f1b96a6406e4f97ff725d228b7d8111a924de76f9f370dd3486fb37e9af3df",
   "dmjudge/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
  }
 }
