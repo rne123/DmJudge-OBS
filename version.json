@@ -1,21 +1,18 @@
 {
- "version": "0.7.6",
+ "version": "0.7.7",
  "notes": [
-  "오답노트에 내 습관: 여러 곡에서 되풀이되는 버릇과 고치는 법",
-  "많이 나가는 패턴 막대그래프",
-  "친 곡 목록에서 골라 오답노트·리플레이 열기",
-  "곡 목록 갱신 버튼",
-  "8B 햄부기, 양손·트리거 트릴 인식"
+  "화살표를 누를 때 아래 버튼이 밀리던 것을 고침",
+  "노트 색 안내, 버튼별 영점, 오답노트에서 밀리던 곳도 고침"
  ],
- "bytes": 1890530,
+ "bytes": 1892143,
  "files": {
   "COACH.md": "52a8a48add08258c2e14789918c68727f828339e1baef237dbaf65b60ed76a1f",
   "INSTALL.bat": "c87e3e4f7abbc809cfdb8496c8f36732d0db7f1441d053416b2d40bb8c58970b",
   "install.ps1": "9f7d6e81203e7534b1cb314146f142cfbe498b57f2dd547a49390c1f5748a151",
   "LICENSE": "1dc4079bd1829793a637fd0c2defd96cc651f8318813fabc8dbf32d63c9c0600",
   "main.py": "8adb5a49577873b6280b79bad54f70ddfd9da30281212e3b84082c87b1dec504",
-  "MANUAL.txt": "15cb88b44a8eed86c306fae92221515c27b8522e048139881fcd5d63cd94db47",
-  "README.md": "a34f54ca248415763c27f4cf30497d79d248b117488b53dd851efe8a1ee3f9d4",
+  "MANUAL.txt": "47a0119b4774035f74ca7f805e7493ff827655a77ab728d78658fb5075657760",
+  "README.md": "86e22330ceba07387f5a3ffa038a935f611f3820cdd6f24b857a79203906a3a3",
   "requirements.txt": "f2813a1d9487512cd986123bea9998b15caf41725754df1916eb6c552eba3182",
   "run_dev.bat": "c3c509ca771c01239c2db0188907e723d3db95e3dfbef6ba38de602726c159dc",
   "START.bat": "d72ef2cbd9c2d220fe96a73edc604a350946abeb8b746e07301621000ac16937",
@@ -32,7 +29,7 @@
   "dmjudge/ind_render.py": "8f8909927335f41aca73f11a7a487279f02cc8aa9499b04c23e19db26e067c82",
   "dmjudge/ind_state.py": "bf914c681b21ed97cda70f32657556b99a7d419d0a4481eec36e150f50cb13ad",
   "dmjudge/keys_win.py": "62316bfa622a9f126ca72daff2b73a8d4eef2648e888e54024382146cf20021a",
-  "dmjudge/look.py": "6235f157e2868bce2415980168e8945567bbe6833f64d9f50a8f0421e2032301",
+  "dmjudge/look.py": "58cd532e6f8c14e9ef08cb85f3991294374829f43eea7b253e815f36a01f0863",
   "dmjudge/obs_server.py": "4447ab87c6ccdb51b9f62baa18e92826d7535d331a378ff0ae9ea0342e6161e2",
   "dmjudge/power.py": "2c2c5f83a45777035f137972900bcc2254708d67bc444b96cc05b5abd617b9df",
   "dmjudge/precise.py": "e6e69868ecb9986a8b55eea18b89b23034218504a97a49689f814b7ee7bd1bca",
@@ -43,9 +40,9 @@
   "dmjudge/songdb.json": "6e39229f0453f7e1daf16585e3914ed199afafb1a26f5517c3c6852ee9302992",
   "dmjudge/songs.py": "f4eea7b2dfd4cac5eb4beb22c8d5b7d61914116f677ee046868c6caa60fa97ae",
   "dmjudge/tracker.py": "2b5937f8c3a2855143f25333022424f222ef7b495ec53c54710bd1d32dc10811",
-  "dmjudge/tutorial.py": "285ddc4ba0722302b7ddd65fecf7540ff92e4f2c898843dca3d29be010baef53",
-  "dmjudge/ui.py": "257a696cdd2e86bee72ca9868d9d1d1f3f28ec4d71a5c2180bf024cfe046dc51",
-  "dmjudge/update.py": "c9aacaa601250b33b214b2ee001ea4df5b871fc6dbd02e78b900216e52504209",
+  "dmjudge/tutorial.py": "8e50b3c493adcfefe65b4a4c30cb1af86fac6a0eb5cc4a0c94396e9500f0c820",
+  "dmjudge/ui.py": "12cf15f3d6d2d9a77541e3db752869363d60cc6bf2bf162f0df0bd6ca81ae4f8",
+  "dmjudge/update.py": "e6d87fd7c95d8dd7f004431795f508f68f5b9564d89bef1eac7c6e940fd0b413",
   "dmjudge/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
  }
 }

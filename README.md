@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.6-ffd166" alt="version 0.7.6">
+  <img src="https://img.shields.io/badge/version-0.7.7-ffd166" alt="version 0.7.7">
   <img src="https://img.shields.io/badge/Windows-10_·_11-3ab7ff" alt="Windows 10 · 11">
   <img src="https://img.shields.io/badge/buttons-4B_·_5B_·_6B_·_8B-6fcf7f" alt="buttons 4B · 5B · 6B · 8B">
   <img src="https://img.shields.io/badge/license-MIT-8d94a3" alt="license MIT">
@@ -436,6 +436,9 @@
 </details>
 
 ## 업데이트 내역
+
+### v0.7.7
+- **밀리던 버튼**: 판정 타이밍 화살표를 누를 때 글이 한 줄, 두 줄로 바뀌면서 아래 칸이 밀리던 것을 고쳤어요. 노트 색 안내, 버튼별 영점, 오답노트에서 밀리던 곳도 같이 고쳤어요.
 
 ### v0.7.6
 - **내 습관**: 오답노트에서 여러 곡에 걸쳐 되풀이되는 버릇과 고치는 법을 알려 줘요. 같은 버튼으로 5곡 넘게 치면 나와요. 지난 곡과 비교하던 부분은 뺐어요.
