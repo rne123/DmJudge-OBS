@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.0-ffd166" alt="version 0.7.0">
+  <img src="https://img.shields.io/badge/version-0.7.6-ffd166" alt="version 0.7.6">
   <img src="https://img.shields.io/badge/Windows-10_·_11-3ab7ff" alt="Windows 10 · 11">
   <img src="https://img.shields.io/badge/buttons-4B_·_5B_·_6B_·_8B-6fcf7f" alt="buttons 4B · 5B · 6B · 8B">
   <img src="https://img.shields.io/badge/license-MIT-8d94a3" alt="license MIT">
@@ -188,12 +188,16 @@
 - 쌓인 기록에서 자주 되풀이되는 **내 습관**을 찾아 고치는 법을 알려 줘요.
 
 <p align="center">
-  <img src="images/coach.png" width="640" alt="오답노트 창">
+  <img src="images/coach.png" width="640" alt="오답노트: 많이 나가는 패턴 막대그래프와 내 습관">
 </p>
 
 <details>
 <summary><b>자세히 보기 — 오답노트</b></summary>
 <br>
+
+<p align="center">
+  <img src="images/coach_song.png" width="640" alt="오답노트 아래쪽: 이 곡에서 먼저 고칠 것과 점수를 많이 잃은 곳">
+</p>
 
 - 곡이 끝나고 **[판정선]** 의 **[오답노트 열기]** 를 누르면, 방금 친 곡을 오답노트처럼 정리해 줘요.
 - 전에 친 곡은 **[오답노트·기록]** 의 **[친 곡 목록]** 에서 골라 열어요.
@@ -345,7 +349,7 @@
 
 | 순서 보기 | 한 판 치기 (치는 동안 자동으로 찾아요) |
 |---|---|
-| <img src="images/tutorial1.png" width="420" alt="튜토리얼 첫 화면: 9단계 순서"> | <img src="images/tutorial3.png" width="420" alt="튜토리얼: 한 판 치는 동안 자동으로 찾기"> |
+| <img src="images/tutorial1.png" width="420" alt="튜토리얼 첫 화면: 10단계 순서"> | <img src="images/tutorial3.png" width="420" alt="튜토리얼: 한 판 치는 동안 자동으로 찾기"> |
 
 디맥은 **보더리스 창** 으로 켜 주세요. (전체 화면 독점 모드는 캡처가 안 될 수 있어요)
 
