@@ -122,9 +122,10 @@ def notes(own):
 class NoteColors(tk.Frame):
     """노트 색 고르기: 지금 색 | 누르면 바로 바뀌는 색들 | [RGB로 고르기]. set(이름, 색 또는 None=처음 색)"""
 
-    def __init__(self, parent, own, save):
+    def __init__(self, parent, own, save, wide=None):
+        """wide(이름, 색): 사이드·트리거 색을 바꿀 때 부름 (노트를 찾는 색과 하나라서 ui.set_wide가 같이 정함)"""
         super().__init__(parent, bg=pal.CARD)
-        self.own, self.save, self.chip, self.code = own, save, {}, {}
+        self.own, self.save, self.wide, self.chip, self.code = own, save, wide, {}, {}
         for i, (k, (name, _)) in enumerate(NOTES.items()):
             tk.Label(self, text=name, bg=pal.CARD, fg=pal.FG, font=(FONT, 10), bd=0, padx=0).grid(row=2 * i, column=0, sticky="w", pady=(6, 0))
             c = self.chip[k] = tk.Label(self, bg=pal.CARD, bd=0, cursor="hand2")
@@ -135,7 +136,7 @@ class NoteColors(tk.Frame):
             Btn(self, "RGB로 고르기", lambda k=k: self.ask(k), padx=10, pady=3).grid(row=2 * i, column=3, sticky="e", pady=(6, 0))
             f = tk.Frame(self, bg=pal.CARD)
             f.grid(row=2 * i + 1, column=0, columnspan=4, sticky="w", pady=(3, 4))
-            for col in PALETTE:
+            for col in PALETTE[1 if k in ("SIDE", "TRIG") else 0:]:           # 사이드·트리거에 흰색은 못 씀 (일반 노트와 같음)
                 b = tk.Label(f, image=pill(self, 24, 24, 6, col, pal.CARD), bg=pal.CARD, bd=0, cursor="hand2")
                 b.pack(side="left", padx=(0, 6))
                 b.bind("<ButtonRelease-1>", lambda e, k=k, col=col: self.set(k, col))
@@ -149,6 +150,8 @@ class NoteColors(tk.Frame):
             self.code[k].configure(text="%s  (%d, %d, %d)" % ((c.upper(),) + tuple(int(x) for x in _rgb(c))))
 
     def set(self, k, col):
+        if col is not None and k in ("SIDE", "TRIG") and self.wide:
+            return self.wide(k, col)
         if col is None:
             self.own.clear()
         else:

@@ -549,6 +549,7 @@ class App(GraphDraw):
                        "keys": "대기", "msg": ""}
         root.title("디맥 판정 분석기" + (" (개인용)" if is_personal() else " (OBS판)" if self.obs_edition else ""))
         look.use(cfg["ui"].get("theme"))
+        old = self._join_colors()
         look.notes(cfg["ui"].get("note_colors"))
         look.icon(root)
         look.window(root)
@@ -588,6 +589,8 @@ class App(GraphDraw):
         numeric_only(root)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(4000, self._upd_tick)
+        if old:
+            self.set_status(msg="리플레이 색과 노트를 찾는 색을 하나로 합쳤어요. 게임에서 사이드·트리거 색을 바꿨다면 [설정]의 [색]에서 게임과 같게 골라 주세요.")
         r = self.upd.result
         if r:
             self.set_status(msg="업데이트하지 못해서 원래 버전 그대로예요. (%s)" % r.get("why", "") if not r.get("ok") else
@@ -1315,6 +1318,7 @@ class App(GraphDraw):
         self._btn(r, "기본 색", lambda: self.set_wide(None)).pack(side="left")
         self.lbl_wide = self._para(w, self.WIDE_TIP)
         self.lbl_wide.pack(fill="x")
+        self._wide_btns, self._wide_lbls, self._nc = [self.btn_wide], [self.lbl_wide], None      # [색] 쪽에도 같은 것이 하나 더 있음
         self._wide_job = None
         self._paint_wide()
         b = self._card(t, "정교한 캡처", "겹친 노트와 몰려오는 노트를 더 꼼꼼히 따라가요. 켜 두는 걸 권해요. "
@@ -1345,10 +1349,17 @@ class App(GraphDraw):
         for name in look.THEMES:
             f.add(look.Swatch(f, name, self.on_theme), 0, 10)
 
-        b = self._card(t, "노트 색", "리플레이와 튜토리얼 키 그림에 쓰는 색이에요. 색을 누르면 바로 바뀌고, 원하는 색은 RGB 숫자로 정할 수 있어요.")
-        nc = look.NoteColors(b, self.cfg["ui"].setdefault("note_colors", {}), self.ctrl.save_cfg)
+        b = self._card(t, "노트 색", "사이드·트리거는 게임과 같은 색으로 골라 주세요. 이 색으로 노트를 찾고 리플레이에도 그려요. 노트 1·2는 그림에만 써요.")
+        nc = self._nc = look.NoteColors(b, self.cfg["ui"].setdefault("note_colors", {}), self.ctrl.save_cfg,
+                                        lambda k, col: self.pick_wide(k[0], look._rgb(col)))
         nc.pack(fill="x")
-        self._btn(b, "모두 처음 색으로", lambda: nc.set(None, None)).pack(anchor="w", pady=(8, 0))
+        r = tk.Frame(b, bg=pal.CARD)
+        r.pack(fill="x", pady=(8, 0))
+        self._wide_btns.append(self._btn(r, "게임에서 읽기", self.on_wide_read))
+        self._wide_btns[-1].pack(side="left", padx=(0, 6))
+        self._btn(r, "모두 처음 색으로", lambda: (nc.set(None, None), self.set_wide(None))).pack(side="left")
+        self._wide_lbls.append(self._para(b, self.WIDE_TIP))
+        self._wide_lbls[-1].pack(fill="x", pady=(6, 0))
 
     def window_rect(self):
         """이 창이 화면에서 차지하는 곳 (테두리·제목 표시줄 몫 포함): 결과 화면 글자 인식 때 가리는 데 씀"""
@@ -1584,11 +1595,24 @@ class App(GraphDraw):
                 "dark": "%s 색이 너무 어두워서 알아볼 수 없어요. 게임에서 더 밝은 색으로 바꿔 주세요.",
                 "same": "사이드와 트리거 색이 너무 비슷해요. 게임에서 둘 중 하나를 다른 색으로 바꿔 주세요."}
 
+    def _join_colors(self):
+        """사이드·트리거 색은 하나(wide_rgb: 노트를 찾는 색)이고 그림 색(note_colors)은 그것을 따라감.
+        True: 예전에 그림에만 쓰려고 고른 색이 있었음 → 게임 색인지 알 수 없어서 노트 찾기에는 쓰지 않고 지금 찾는 색으로 맞춤"""
+        own, w = self.cfg["ui"].setdefault("note_colors", {}), self.cfg.get("wide_rgb")
+        want = {n: "#%02x%02x%02x" % tuple(w[n[0]]) for n in ("SIDE", "TRIG")} if w else {}
+        old = any(own.get(n) and own.get(n) != want.get(n) for n in ("SIDE", "TRIG"))
+        for n in ("SIDE", "TRIG"):
+            own.pop(n, None)
+        own.update(want)
+        return old
+
+    def _say_wide(self, text, fg=None):
+        for b in self._wide_lbls:
+            b.configure(text=text, fg=fg or pal.FG)
+
     def _paint_wide(self):
-        from .tracker import WIDE_RGB
-        cur = self.cfg.get("wide_rgb") or {}
         for k, s in self._wide_sw.items():
-            q = cur.get(k) or WIDE_RGB[k]
+            q = look._rgb(pal.SIDE if k == "S" else pal.TRIG)
             bg = "#%02x%02x%02x" % tuple(int(x) for x in q)
             fg = "#000000" if 0.3 * q[0] + 0.59 * q[1] + 0.11 * q[2] > 120 else "#ffffff"
             s.configure(bg=bg, fg=fg, activebackground=bg, activeforeground=fg)
@@ -1600,37 +1624,47 @@ class App(GraphDraw):
         bad = rgb and wide_color_error(rgb)
         if bad:
             m = self.WIDE_BAD[bad[0]]
-            self.lbl_wide.configure(text=m % {"S": "사이드", "T": "트리거"}[bad[1]] if "%s" in m else m, fg=pal.FG)
+            self._say_wide(m % {"S": "사이드", "T": "트리거"}[bad[1]] if "%s" in m else m)
             return False
         self.cfg["wide_rgb"] = dict({k: [int(x) for x in rgb[k]] for k in ("S", "T")},
                                     hue={k: [int(x) for x in h] for k, h in (rgb.get("hue") or {}).items()}) if rgb else None
+        self._join_colors()
+        look.notes(self.cfg["ui"]["note_colors"])
         self._paint_wide()
-        self.lbl_wide.configure(text="이 색으로 노트를 찾아요. 일반 노트와 비슷한 색이면 가끔 헷갈릴 수 있어요." if rgb else self.WIDE_TIP, fg=pal.DIM)
+        if self._nc is not None:
+            self._nc.paint()
+        self._say_wide("이 색으로 노트를 찾아요. 일반 노트와 비슷한 색이면 가끔 헷갈릴 수 있어요." if rgb else self.WIDE_TIP, pal.DIM)
         self.ctrl.save_cfg()
         self.schedule_restart()
         return True
 
     def on_wide_pick(self, k):
         from tkinter import colorchooser
+        q = colorchooser.askcolor(pal.SIDE if k == "S" else pal.TRIG, parent=self.root, title="사이드 색" if k == "S" else "트리거 색")[0]
+        if q:
+            self.pick_wide(k, q)
+
+    def pick_wide(self, k, q):
+        """k("S"/"T") 색만 q(RGB)로. 다른 하나는 그대로"""
         from .tracker import WIDE_HUE, WIDE_RGB
         cur = dict(self.cfg.get("wide_rgb") or dict(WIDE_RGB, hue=WIDE_HUE))
-        q = colorchooser.askcolor("#%02x%02x%02x" % tuple(cur[k]), parent=self.root, title="사이드 색" if k == "S" else "트리거 색")[0]
-        if q:
-            self.set_wide(dict(cur, **{k: [int(x) for x in q], "hue": {o: h for o, h in (cur.get("hue") or {}).items() if o != k}}))
+        return self.set_wide(dict(cur, **{k: [int(x) for x in q], "hue": {o: h for o, h in (cur.get("hue") or {}).items() if o != k}}))
 
     def _wide_stop(self):
         if self._wide_job is not None:
             self.root.after_cancel(self._wide_job)
             self._wide_job = None
-        self.btn_wide.configure(text="게임에서 읽기")
+        for b in self._wide_btns:
+            b.configure(text="게임에서 읽기")
 
     def on_wide_read(self):
         if self._wide_job is not None:
             self._wide_stop()
-            self.lbl_wide.configure(text=self.WIDE_TIP, fg=pal.DIM)
+            self._say_wide(self.WIDE_TIP, pal.DIM)
             return
-        self.btn_wide.configure(text="그만 읽기")
-        self.lbl_wide.configure(text="게임의 색 고르는 화면을 기다리는 중이에요. 오른쪽 미리보기의 노트가 디맥냥이 창에 가려지지 않게 해 주세요.", fg=pal.FG)
+        for b in self._wide_btns:
+            b.configure(text="그만 읽기")
+        self._say_wide("게임의 색 고르는 화면을 기다리는 중이에요. 오른쪽 미리보기의 노트가 디맥냥이 창에 가려지지 않게 해 주세요.")
         self._wide_poll(80, None)
 
     def _wide_poll(self, left, last):
@@ -1641,7 +1675,7 @@ class App(GraphDraw):
         self._wide_job = got = None
         if left <= 0 or self.ses.playing():
             self._wide_stop()
-            self.lbl_wide.configure(text="색을 읽지 못했어요. 색 칸을 눌러 게임과 같은 색을 직접 골라 주세요.", fg=pal.FG)
+            self._say_wide("색을 읽지 못했어요. 색 칸을 눌러 게임과 같은 색을 직접 골라 주세요.")
             return
         try:
             img = gdi_grab_screen() if game_in_front() else None
@@ -1650,7 +1684,7 @@ class App(GraphDraw):
             pass
         if got and got == last:
             if self.set_wide(got):
-                self.lbl_wide.configure(text="색을 읽었어요. " + self.lbl_wide.cget("text"))
+                self._say_wide("색을 읽었어요. " + self.lbl_wide.cget("text"))
             return
         self._wide_job = self.root.after(750, lambda: self._wide_poll(left - 1, got))
 
