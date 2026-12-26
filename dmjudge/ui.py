@@ -713,6 +713,7 @@ class App(GraphDraw):
 
     def _build(self):
         r = self.root
+        look.safe_spin(r)
         # ---- 왼쪽 메뉴
         self.TAB_NAMES = ("판정선", "판정·영점", "그래프", "오답노트·기록", "설정")
         self.rail = look.Rail(r, tuple(zip("\ue81d\ue9e9\ue9d2\ue82d\ue713", self.TAB_NAMES)),

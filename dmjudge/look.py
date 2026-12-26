@@ -367,3 +367,35 @@ def icon(root):
 
 use(None)
 notes(None)
+
+
+def mouse_down():
+    """왼쪽 버튼이 지금 실제로 눌려 있나 (창에 온 신호가 아니라 마우스 상태)"""
+    import ctypes
+    u = ctypes.windll.user32
+    return bool(u.GetAsyncKeyState(2 if u.GetSystemMetrics(23) else 1) & 0x8000)
+
+
+def safe_spin(root, down=mouse_down):
+    """숫자 칸 화살표: 누르고 있을 때만 계속 바뀌게. Tk는 '뗐다'는 신호가 올 때까지 0.1초마다 바꿔서, 신호를 놓치면
+    한 번 눌러도 끝없이 올라갔음 (2026-12-26: 판정 타이밍 22 → 49). 모든 숫자 칸에 적용됨"""
+    root.tk.createcommand("dm_mouse_down", lambda: "1" if down() else "0")
+    root.tk.eval("""
+        proc ::tk::spinbox::Invoke {w elem} {
+            variable ::tk::Priv
+            if {![winfo exists $w]} { return }
+            if {![dm_mouse_down]} {
+                ::tk::spinbox::ButtonUp $w 0 0
+                set Priv(repeated) 1
+                return
+            }
+            if {![info exists Priv(outsideElement)]} {
+                $w invoke $elem
+                incr Priv(repeated)
+            }
+            set delay [$w cget -repeatinterval]
+            if {$delay > 0} {
+                set Priv(afterId) [after $delay [list ::tk::spinbox::Invoke $w $elem]]
+            }
+        }
+    """)

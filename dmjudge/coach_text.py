@@ -189,6 +189,7 @@ TAG_NAME = {
     "chord2": "2개 동치",
     "chord3": "3개 이상 동치",
     "jack": "같은 레인 연타",
+    "ddak": "따닥(같은 레인 두 번)",
     "trill": "트릴",
     "laser": "레이저(5B 가운데 레인)",
     "stair": "고속 계단",
@@ -291,6 +292,11 @@ PAT_TEXT = {
                   "꺾이는 계단은 꺾는 걸 의식하기보다 한 방향 계단 여러 번으로 생각하고, 안 구르는 손만 따로 연습하세요."]),
         "early": ("계단을 한 번에 쓸어내리듯 굴려서 앞당기고 있어요.",
                   ["손가락 하나하나가 따로 박자를 맞추도록 천천히 연습하세요."])},
+    "ddak": {
+        "late": ("첫 노트를 친 손가락을 늦게 떼서 두 번째 노트가 밀려요.",
+                 ["첫 노트는 짧게 치고 바로 떼세요. 두 번째 노트를 누를 준비가 빨라져요."]),
+        "early": ("두 노트를 한 번에 몰아 쳐서 두 번째 노트가 앞당겨져요.",
+                  ["두 번을 한 동작으로 털지 말고, 두 번째 노트도 판정선에 닿을 때 누르세요."])},
     "long": {
         "late": ("롱노트를 '잡는' 동작이 단타보다 느려요.", ["롱노트 머리도 단타처럼 판정선에 닿는 순간에 누르세요."]),
         "early": ("롱노트를 미리 잡고 있어요.", ["롱노트 머리도 판정선 정중앙에 닿을 때 누르세요."])},
@@ -367,7 +373,7 @@ PAT_TEXT = {
 PAT_SRC = {"single": ["react_read", "visual", "arca_sound", "dc_speed"], "stream": ["react_read", "rush", "arca_gaze", "sdvx_hand", "bms_jose"],
            "chord2": ["chord", "iidx_yoko"], "chord3": ["chord", "iidx_yoko"], "jack": ["oh_4k", "dc_skill2", "dc_finger", "iidx_jack"],
            "trill": ["sdvx_phys", "rush"], "stair": ["dc_skill2", "oh_stairs", "oh_roll", "dm_diein"],
-           "long": ["oh_4k"], "hold": ["oh_4k", "bimanual"], "side": ["sdvx_phys"], "trigger": ["sdvx_phys"], "bpm": ["phase", "visual"],
+           "ddak": ["sdvx_ddak", "dc_finger"], "long": ["oh_4k"], "hold": ["oh_4k", "bimanual"], "side": ["sdvx_phys"], "trigger": ["sdvx_phys"], "bpm": ["phase", "visual"],
            "trill1h": ["sdvx_phys", "rush"], "trill2h": ["bimanual", "sdvx_phys"],
            "fstair": ["oh_roll", "oh_stairs", "dc_skill2"], "drrr": ["dm_drr", "oh_roll"],
            "bigstair": ["dm_diein", "oh_stairs", "bimanual"],

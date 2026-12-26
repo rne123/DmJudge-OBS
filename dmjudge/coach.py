@@ -23,7 +23,7 @@ from .config import TRACK_VER
 from .coach_text import SOURCES, TAG_NAME, PAT_TEXT, PAT_SRC, _OUT_CTX_TEXT, GENERAL_TIPS  # noqa: F401
 
 # ------------------------------------------------------------------ 패턴 순서
-TAG_ORDER = ["single", "stream", "chord2", "chord3", "jack", "trill", "trill1h", "trill2h", "laser", "drrr", "stair", "fstair",
+TAG_ORDER = ["single", "stream", "chord2", "chord3", "jack", "ddak", "trill", "trill1h", "trill2h", "laser", "drrr", "stair", "fstair",
              "bigstair", "spiral", "turn", "dstair", "pill", "pillstream",
              "zure", "axis", "mixed", "hold", "long", "side", "trigger", "burst", "calm", "bpm"]
 NEW_PAT = ("drrr", "trill1h", "trill2h", "laser", "fstair", "bigstair", "spiral", "turn", "dstair", "pill", "pillstream",
@@ -1169,6 +1169,44 @@ def _an_holds(N, key2ch, keys):
     return dw_pairs, hi_d
 
 
+DDAK_BPM = 130.0      # 따닥: 이 BPM의 16분 이상으로 빠를 때만 (사용자)
+
+
+def _an_ddak(N, beats_m):
+    """analyze 구역: 따닥 붙이기 (패턴 우선순위를 정한 뒤에)"""
+    # 따닥 (사용자): 같은 레인을 16분 간격으로 딱 두 번 (130 BPM 이상). 세 번부터는 연타.
+    # 사이에 다른 레인 노트가 끼면 아님: 123454321의 4-5-4처럼 꺾이는 계단에서 같은 레인이 다시 나오는 것
+    other = {"jack", "laser", "trill", "stair", "drrr", "pill", "pillstream", "dstair"}
+
+    def ok(a, b):
+        gap = b["t"] - a["t"]
+        q = beats_m(gap, b["t"])
+        if q is None:
+            return gap <= 15000.0 / DDAK_BPM + 2.0           # 박자를 못 찾은 곡: 130 BPM 16분의 길이로
+        if q > FAST_BEAT:
+            return False
+        # 격자가 절반·2배 BPM으로 읽혀도 같은 답이 나오게 '16분으로 쳤을 때의 BPM'으로 바꿔 봄
+        near = min((1 / 4, 1 / 6, 1 / 8, 1 / 12), key=lambda v: abs(v - q))
+        return 60000.0 * q / gap * 0.25 / near >= DDAK_BPM - 0.5
+    LN = [x for x in N if x["ch"].startswith("L")]
+    ts = np.array([x["t"] for x in LN])
+    lanes = defaultdict(list)
+    for x in LN:
+        lanes[x["ch"]].append(x)
+    for xs in lanes.values():
+        fast = [ok(a, b) for a, b in zip(xs, xs[1:])]
+        for i, f in enumerate(fast):
+            if not f or (i and fast[i - 1]) or (i + 1 < len(fast) and fast[i + 1]):
+                continue
+            a, b = xs[i], xs[i + 1]
+            if a.get("jack_pos") or b.get("jack_pos") or (a["tags"] | b["tags"]) & other:
+                continue
+            if np.searchsorted(ts, b["t"] - CHORD_TOL, "left") > np.searchsorted(ts, a["t"] + CHORD_TOL, "right"):
+                continue
+            a["tags"].add("ddak")
+            b["tags"].add("ddak")
+
+
 def _an_finish_tags(N, groups, gt, is16, vch):
     """analyze 구역: 변속 직후·단타·패턴 우선순위·폭타"""
     # 변속 직후
@@ -1666,6 +1704,7 @@ def analyze(arrs, hits, keys, vch, cfg, mode, js_calib, win=None, grid=None):
 
     # 변속 직후·단타·패턴 우선순위·폭타
     special = _an_finish_tags(N, groups, gt, is16, vch)
+    _an_ddak(N, beats_m)
 
     # 전체·패턴별 통계
     E, H, allst, base, base_name, tags = _an_stats(N, special, win)
@@ -2615,16 +2654,17 @@ def advise(rep, cfg=None):
 
 
 # ------------------------------------------------------------------ 그래프 아래 패턴 띠
-# 패턴 분류 띠: 노트마다 대표 패턴 하나(_note_pat)로 한 줄에만 들어감 (어느 패턴에도 안 든 단타·띄엄띄엄 나오는 동시치기는 맨 아래 "그 밖")
+# 패턴 분류 띠: 노트마다 대표 패턴 하나(_note_pat)로 한 줄에만 들어감 (어느 패턴에도 안 든 단타·띄엄띄엄 나오는 동시치기는 띠에 안 나옴)
 # (복잡박자는 다른 패턴 위에 겹쳐 붙는 표시라 따로 한 줄. 트리거는 8B면 늘 나오는 노트라 패턴이 아니어서 줄 없음)
 BAND_ROWS = [("폭타", ("stream",), "#4a6fa5"), ("계단", ("stair", "dstair"), "#8a6fd1"),
              ("드르륵", ("drrr",), "#d06a3a"),
              ("트릴", ("trill",), "#3fa7a0"), ("레이저", ("laser",), "#2f8f8a"), ("연타", ("jack",), "#c98b2b"),
+             ("따닥", ("ddak",), "#c25b8f"),
              ("알약", ("pill", "pillstream"), "#b0662e"),
              ("동치", ("chord2", "chord3"), "#6b8f3a"),
              ("즈레", ("zure",), "#c2557a"), ("롱잡", ("hold",), "#5f7d8c"), ("롱노트", ("long",), "#4f6470"),
              ("사이드", ("side",), "#6c7a4a"),
-             ("복잡박자", ("mixed",), "#9a8f3a"), ("그 밖", ("single",), "#565b66")]
+             ("복잡박자", ("mixed",), "#9a8f3a")]
 BAND_OVERLAY = ("mixed",)
 
 
@@ -3064,7 +3104,7 @@ def trend_advice(hist, mode=None):
 SEC_PAT = [("laser", "레이저", "laser"), ("trill", "트릴", "trill"), ("drrr", "드르륵", "drrr"),
            ("pillstream", "알약폭타", "pillstream"), ("pill", "알약", "pill"), ("dstair", "겹계단", "dstair"),
            ("bigstair", "대계단", "stair"), ("spiral", "왕복 계단", "stair"), ("stair", "고속 계단", "stair"),
-           ("stream", "폭타", "stream"), ("jack", "연타", "jack"),
+           ("ddak", "따닥", "ddak"), ("stream", "폭타", "stream"), ("jack", "연타", "jack"),
            ("zure", "즈레", "zure"), ("chord3", "3개 이상 동치", "chord3"), ("chord2", "동치", "chord2"),
            ("hold", "롱잡", "hold"), ("trigger", "트리거", "trigger"), ("side", "사이드", "side"),
            ("long", "롱노트 시작", "long")]
