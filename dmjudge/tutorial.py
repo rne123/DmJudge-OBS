@@ -694,12 +694,12 @@ class Tutorial:
         self.hot = {c: t for c, t in self.hot.items() if now - t < 0.25}
         self.draw_keys()
 
-    def _put(self, ch, kid):
+    def _put(self, ch, kid, add=False):
         km = self.cfg["modes"][self.kmode]["keymap"]
         for c2, ks in km.items():                  # 다른 자리에 쓰던 키면 거기서 뺌
             if isinstance(ks, list) and kid in ks and c2 != ch:
                 ks.remove(kid)
-        km[ch] = [kid]
+        km[ch] = (self.keys_of(ch) + [kid]) if add and kid not in self.keys_of(ch) else self.keys_of(ch) if add else [kid]
         self.seen.setdefault(self.kmode, set()).add(ch)
         self.ctrl.save_cfg()
         self.ses.update_keymap()
@@ -722,16 +722,21 @@ class Tutorial:
         self.app.bind_req = None
         self.btn_seq.configure(text="순서대로 다시 정하기")
 
-    def _ask(self):
+    def _ask(self, second=False):
+        # second: 5B 가운데 레인은 양손으로 치므로 두 번째 키도 이어서 물어봄
         chs, i = self.seq
         self.btn_seq.configure(text="그만")
-        self.say_keys("%s 자리에서 치는 키를 눌러 주세요%s" % (C.CH_LABEL[chs[i]], " (%d/%d)" % (i + 1, len(chs)) if len(chs) > 1 else ""))
+        self.say_keys("%s 자리의 다른 손 키도 눌러 주세요. 한 키만 쓰면 방금 누른 키를 한 번 더 누르세요." % C.CH_LABEL[chs[i]] if second else
+                      "%s 자리에서 치는 키를 눌러 주세요%s" % (C.CH_LABEL[chs[i]], " (%d/%d)" % (i + 1, len(chs)) if len(chs) > 1 else ""))
         self.draw_keys()
 
         def got(kid):
             if self.step != "keys" or self.seq is None:
                 return
-            self._put(chs[i], kid)
+            self._put(chs[i], kid, add=second)
+            if self.kmode == "5B" and chs[i] == "L3" and not second:
+                self._ask(second=True)
+                return
             if i + 1 < len(chs):
                 self.seq = (chs, i + 1)
                 self._ask()

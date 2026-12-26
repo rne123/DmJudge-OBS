@@ -2043,8 +2043,15 @@ class App(GraphDraw):
         self._closed = True
         self.cfg["ui"]["geometry"] = self.root.geometry()
         self.ctrl.save_cfg()
-        self.ctrl.shutdown()
-        self.root.destroy()
+        try:                                     # 창부터 바로 감추고, 정리와 저장은 그다음에
+            for w in [self.root] + [x for x in self.root.winfo_children() if isinstance(x, tk.Toplevel)]:
+                w.withdraw()
+        except tk.TclError:
+            pass
+        try:
+            self.ctrl.shutdown()
+        finally:
+            self.root.destroy()
 
     def on_kfix(self):
         n = self.ses.apply_key_fixes()

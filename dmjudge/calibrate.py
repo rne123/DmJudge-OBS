@@ -27,6 +27,35 @@ def _destroy(win):
     for _ in range(5):
         cv2.waitKey(1)
 
+def _select(win, view):
+    """영역 끌기. cv2.selectROI는 X로 닫아도 창을 다시 만들어서 직접 받음. 반환 (x, y, w, h) 또는 None (X·Esc·C = 취소)"""
+    st = {"a": None, "b": None, "on": False}
+    H, W = view.shape[:2]
+
+    def mouse(ev, x, y, flags, _):
+        p = (min(max(x, 0), W - 1), min(max(y, 0), H - 1))
+        if ev == cv2.EVENT_LBUTTONDOWN:
+            st.update(a=p, b=p, on=True)
+        elif st["on"] and ev in (cv2.EVENT_MOUSEMOVE, cv2.EVENT_LBUTTONUP):
+            st.update(b=p, on=ev == cv2.EVENT_MOUSEMOVE)
+    cv2.imshow(win, view)
+    cv2.setMouseCallback(win, mouse)
+    cv2.waitKey(1)
+    old = None
+    while True:
+        k = cv2.waitKey(20)
+        if _closed(win) or (k != -1 and k & 0xFF in (27, ord("c"), ord("C"))):
+            return None
+        a, b = st["a"], st["b"]
+        if a and k != -1 and k & 0xFF in (13, 10, 32):
+            return min(a[0], b[0]), min(a[1], b[1]), abs(a[0] - b[0]), abs(a[1] - b[1])
+        if a and (a, b) != old:
+            old = (a, b)
+            d = view.copy()
+            cv2.rectangle(d, a, b, (0, 255, 0), 2)
+            cv2.imshow(win, d)
+
+
 def _banner(lines, width, px=17):
     """한글 안내 줄들을 그린 띠 (BGR). 인디케이터와 같은 글꼴 (맑은 고딕, PIL 없으면 OpenCV 글꼴)"""
     from .ind_render import text_mask
@@ -113,7 +142,7 @@ def read_note_colors(img):
 
 CAL_TIPS1 = ["① 플레이 영역을 마우스로 드래그하세요",
              "가로: 1번 레인 왼쪽 끝 ~ 마지막 레인 오른쪽 끝  ·  세로: 노트가 내려오는 맨 위 ~ 판정선",
-             "게임은 노트가 없는 화면(곡 고르기·일시정지 등)을 띄워 두세요  ·  Enter = 확인,  C = 취소"]
+             "게임은 노트가 없는 화면(곡 고르기·일시정지 등)을 띄워 두세요  ·  Enter = 확인,  C 또는 창 닫기 = 취소"]
 CAL_TIPS2 = ["② 선 맞추기  ·  Enter = 저장,  Esc 또는 창 닫기 = 취소",
              "빨간 선 = 판정선 정중앙: W 위로 / S 아래로 (Shift = 5배),  A = 자동 찾기 (노란 판정선만)",
              "보라 선 = 추적 한계선 (판정 이펙트에 가려 노트를 더 못 따라가는 곳): E 위로 / D 아래로"]
@@ -159,7 +188,7 @@ def run_calibration(cfg, grab_fn):
     view, bh = _with_banner(view, CAL_TIPS1)
     win = "dmjudge - area 1/2"
     cv2.namedWindow(win, cv2.WINDOW_AUTOSIZE)
-    r = cv2.selectROI(win, view, showCrosshair=False, fromCenter=False)
+    r = _select(win, view)
     _destroy(win)
     if r is None or r[2] < 20 or r[3] < 50:
         return None

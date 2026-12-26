@@ -165,12 +165,36 @@ _FONT_FILES = {
 }
 
 
+def _long_path_font():
+    """설치 폴더 경로가 길면(약 260자) Windows가 PIL의 글꼴 DLL을 못 읽음: 긴 경로 표기로 먼저 읽어 둠"""
+    import sys
+    if os.name != "nt" or "PIL._imagingft" in sys.modules:
+        return
+    import glob
+    import importlib.machinery
+    import importlib.util
+    import PIL
+    for p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(PIL.__file__)), "_imagingft*.pyd")):
+        if len(p) < 250:
+            return
+        q = "\\\\?\\" + p
+        ld = importlib.machinery.ExtensionFileLoader("PIL._imagingft", q)
+        m = importlib.util.module_from_spec(importlib.util.spec_from_file_location("PIL._imagingft", q, loader=ld))
+        ld.exec_module(m)
+        sys.modules["PIL._imagingft"] = PIL._imagingft = m
+        return
+
+
 def _font(px, bold):
     k = (px, bold)
     if k in _FONT_CACHE:
         return _FONT_CACHE[k]
     f = None
     try:
+        try:
+            _long_path_font()
+        except Exception:
+            pass
         from PIL import ImageFont
         for p in _FONT_FILES[bold]:
             if os.path.exists(p):
