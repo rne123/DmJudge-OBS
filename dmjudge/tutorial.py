@@ -585,6 +585,7 @@ class Tutorial:
             x.pack(side="left", padx=(0, 4))
             self.kbtns[m] = x
         self.btn_seq = a._btn(h, "순서대로 다시 정하기", self.seq_toggle)
+        self.btn_seq.configure(hold=("그만",))
         self.btn_seq.pack(side="right")
         self.kcv = tk.Canvas(c, height=230, width=200, bg="#0f1116", highlightthickness=0)
         self.kcv.pack(fill="x", pady=(10, 4))
@@ -1052,6 +1053,7 @@ class Tutorial:
             f.pack(fill="x")
             a._ck(f, "게임 위에 켜기", a.var_ind, a.on_indicator).pack(side="left", padx=(0, 10))
             self.b_mv = a._btn(f, "자리 옮기기", self.ind_move)
+            self.b_mv.configure(hold=("이동 끝",))
             self.b_mv.pack(side="left")
             a._btn(f, "처음 자리로", lambda: a.indicator and a.indicator.reset_position()).pack(side="left", padx=6)
         c = self.card("방송이나 녹화를 하나요?" if not obs else "OBS에 넣기",

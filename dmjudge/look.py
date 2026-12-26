@@ -174,7 +174,7 @@ class Btn(tk.Label):
 
     def __init__(self, parent, text="", command=None, **kw):
         self._o = dict(text=text, command=command, bg=pal.BTN, fg=pal.FG, activebackground=None, activeforeground=None,
-                       font=(FONT, 9), padx=10, pady=4, width=0, outer=parent["bg"])
+                       font=(FONT, 9), padx=10, pady=4, width=0, hold=(), outer=parent["bg"])       # hold: 바꿔 쓸 글들. 가장 긴 것에 폭을 맞춰 옆 버튼이 안 밀림
         self._hot = False
         super().__init__(parent, bd=0, padx=0, pady=0, highlightthickness=0, compound="center",
                          cursor=kw.pop("cursor", "hand2"), takefocus=0)
@@ -187,7 +187,10 @@ class Btn(tk.Label):
         kw = dict(cnf or {}, **kw)
         for k in ("relief", "bd", "takefocus", "state"):
             kw.pop(k, None)
+        new = "hold" in kw
         self._o.update({k: kw.pop(k) for k in list(kw) if k in self._o})
+        if new:
+            self._o["hold"] = tuple(self._o["hold"]) + (self._o["text"],)      # 처음 글도 같이 (바뀐 뒤에도 폭 그대로)
         if kw:
             super().configure(**kw)
         self._paint()
@@ -196,7 +199,7 @@ class Btn(tk.Label):
     def _paint(self):
         o = self._o
         f, zero, line = _font(self, o["font"])
-        w = max(f.measure(o["text"]), int(o["width"]) * zero) + 2 * int(o["padx"]) + 4
+        w = max([f.measure(s) for s in (o["text"],) + tuple(o["hold"])] + [int(o["width"]) * zero]) + 2 * int(o["padx"]) + 4
         h = line + 2 * int(o["pady"]) + 4
         on = o["activebackground"] or (pal.OKC_ON if o["bg"] == pal.OKC else pal.BTN_ON)
         fg = (o["activeforeground"] or o["fg"]) if self._hot else o["fg"]

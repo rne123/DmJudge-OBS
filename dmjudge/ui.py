@@ -653,11 +653,35 @@ class App(GraphDraw):
         return tk.Label(parent, text=text, bg=parent["bg"] if bg is None else bg, fg=fg or pal.FG,
                         font=(FONT, size, "bold" if bold else "normal"), **kw)
 
+    _ruler = None
+
     def _para(self, parent, text="", size=9, bold=False, fg=None, **kw):
         """폭에 맞춰 저절로 줄바꿈되는 글"""
         lb = self._lbl(parent, text, size, bold, fg or pal.DIM, anchor="w", justify="left", width=1, **kw)
-        lb.bind("<Configure>", lambda e: lb.configure(wraplength=max(60, e.width - 4)))
+        lb.bind("<Configure>", lambda e: (lb.configure(wraplength=max(60, e.width - 4)), self._fit(lb)))
         return lb
+
+    def _hold(self, lb, *samples):
+        """들어올 수 있는 긴 글(samples)만큼 자리를 미리 잡아 둠: 글이 바뀌어도 아래 버튼이 밀리지 않게"""
+        if getattr(lb, "samples", None) != samples:
+            lb.samples = samples
+            lb.configure(anchor="nw")
+            self._fit(lb)
+
+    def _fit(self, lb):
+        sm = getattr(lb, "samples", None)
+        if not sm:
+            return
+        g = self._ruler                                   # 화면에 안 놓는 자: 그 폭에서 몇 줄이 되는지만 잼
+        if g is None or not g.winfo_exists():
+            g = self._ruler = tk.Label(self.root, bd=0, padx=0, pady=0, justify="left")
+        g.configure(font=lb.cget("font"), wraplength=lb.cget("wraplength"), text="가")
+        one, n = g.winfo_reqheight(), 1
+        for s in sm + (lb.cget("text"),):
+            g.configure(text=s)
+            n = max(n, round(g.winfo_reqheight() / one))
+        if int(lb.cget("height")) != n:
+            lb.configure(height=n)
 
     def _btn(self, parent, text, cmd, bold=False, primary=False):
         return Btn(parent, text, cmd, bg=pal.OKC if primary else pal.BTN, fg=pal.INK if primary else pal.FG,
@@ -978,8 +1002,11 @@ class App(GraphDraw):
         self.btn_rec = self._btn(self._adj, "추천값 넣기", self.on_apply_rec, primary=True)
         self._rec_v = None                                # (칸, 추천값): 바꿀 것이 있을 때만
         self._rec_row = {"judge": r}
+        def strut(row): tk.Frame(row, bg=pal.CARD, width=1, height=self.btn_rec.winfo_reqheight()).pack(side="left")
+        strut(r)                                          # 추천 버튼이 사라져도 줄 높이가 그대로이게
         self._r_out2 = self._rec_row["out"] = r = self._row(self._adj, "출력 타이밍")
         self._spin(r, self.var_out, -150, 150, 1, "%.0f", self.on_settings).pack(side="left")
+        strut(r)
         self._r_cal2 = r = self._row(self._adj, "영점 보정 ms")
         self.sp_calib2 = self._spin(r, self.var_calib, -40, 40, 0.5, "%.1f", self.on_calib_manual)
         self.sp_calib2.pack(side="left")
@@ -1133,6 +1160,7 @@ class App(GraphDraw):
             fb.add(self._ck(fb, m, v, lambda m=m: self.on_calib_split(m)), 0, 4)
         self.lbl_calib_src = self._para(self._advin, "")
         self.lbl_calib_src.pack(fill="x")
+        self._hold(self.lbl_calib_src, "지금 공통 영점 사용 · 공통 +10.0 / 4B +10.0 / 5B +10.0 / 6B +10.0 / 8B +10.0")
 
         b = self._card(t, "재는 방법과 저장", "숫자는 모두 지금 설정 기준 ms예요. + = 빠르게(FAST), − = 늦게(SLOW)")
         self._r_meas = self._row(b, "측정")
@@ -1328,6 +1356,7 @@ class App(GraphDraw):
         self._btn(r, "기본 색", lambda: self.set_wide(None)).pack(side="left")
         self.lbl_wide = self._para(w, self.WIDE_TIP)
         self.lbl_wide.pack(fill="x")
+        self._hold(self.lbl_wide, *self._wide_says())
         self._wide_btns, self._wide_lbls, self._nc = [self.btn_wide], [self.lbl_wide], None      # [색] 쪽에도 같은 것이 하나 더 있음
         self._wide_job = None
         self._paint_wide()
@@ -1370,6 +1399,7 @@ class App(GraphDraw):
         self._btn(r, "모두 처음 색으로", lambda: (nc.set(None, None), self.set_wide(None))).pack(side="left")
         self._wide_lbls.append(self._para(b, self.WIDE_TIP))
         self._wide_lbls[-1].pack(fill="x", pady=(6, 0))
+        self._hold(self._wide_lbls[-1], *self._wide_says())
 
     def window_rect(self):
         """이 창이 화면에서 차지하는 곳 (테두리·제목 표시줄 몫 포함): 결과 화면 글자 인식 때 가리는 데 씀"""
@@ -1619,6 +1649,10 @@ class App(GraphDraw):
     def _say_wide(self, text, fg=None):
         for b in self._wide_lbls:
             b.configure(text=text, fg=fg or pal.FG)
+            self._fit(b)
+
+    def _wide_says(self):
+        return (self.WIDE_TIP,) + tuple(m.replace("%s", "트리거") for m in self.WIDE_BAD.values())
 
     def _paint_wide(self):
         for k, s in self._wide_sw.items():
@@ -2454,6 +2488,8 @@ class App(GraphDraw):
             return
         self._cfg_last[id(w)] = kw
         w.configure(**kw)
+        if "text" in kw and getattr(w, "samples", None):
+            self._fit(w)
 
     def refresh(self):
         try:
@@ -2603,18 +2639,14 @@ class App(GraphDraw):
         v, d = rec_of(o)
         near = abs(d) <= 2                 # 판정선의 '딱 맞아요'와 같은 기준
         self._show_rec(None if near else ("judge" if eye else "out", v))
-        if near:
-            tx = "지금 설정이 잘 맞아요. 그대로 두면 돼요. (예상 %.2f%%)" % o.get("rate_now", 0.0)
-        elif eye:
-            tx = "게임과 디맥냥이의 판정 타이밍을 둘 다 %+d로 바꾸면 내 평균이 가운데로 와요" % v
-            if o.get("rate_best", 0.0) - o.get("rate_now", 0.0) >= 0.01:
-                tx += " (예상 %.2f%% → %.2f%%)" % (o.get("rate_now", 0.0), o.get("rate_best", 0.0))
-        else:
-            tx = "게임과 디맥냥이의 출력 타이밍을 둘 다 %+d로 바꾸면 돼요 (판정 타이밍 %+d %s %d)" % (
-                v, js, "+" if v - js >= 0 else "−", abs(v - js))
-        if o["robust_std"] > win / 2:
-            tx += "\n흔들림이 큰 편이라 설정만으로는 다 못 줄여요. 오답노트도 같이 봐 주세요."
-        self._cfg(self.lbl_rec, text=tx)
+        good = "지금 설정이 잘 맞아요. 그대로 두면 돼요."
+        def way(v, js):
+            return ("게임과 디맥냥이의 판정 타이밍을 둘 다 %+d로 바꾸면 내 평균이 가운데로 와요" % v if eye else
+                    "게임과 디맥냥이의 출력 타이밍을 둘 다 %+d로 바꾸면 돼요 (판정 타이밍 %+d %s %d)" % (
+                        v, js, "+" if v - js >= 0 else "−", abs(v - js)))
+        more = "\n흔들림이 큰 편이라 설정만으로는 다 못 줄여요. 오답노트도 같이 봐 주세요." if o["robust_std"] > win / 2 else ""
+        self._cfg(self.lbl_rec, text=(good if near else way(v, js)) + more)
+        self._hold(self.lbl_rec, good + more, way(-100, 100) + more)      # 화살표를 누르는 동안 줄 수가 바뀌지 않게
         lat = self.ses.lat[-50:]
         self._cfg(self.lbl_margin, text="모은 기록 %d노트 · 지금 설정 예상 %.2f%% · 추천값일 때 여유: 빠른 쪽 %.0f / 느린 쪽 %.0f ms" % (
             o["n"], o.get("rate_now", 0.0), o["margin_early"], o["margin_late"]))
@@ -2785,7 +2817,7 @@ class KeyDialog:
         self.lbl_last = tk.Label(f2, text="방금 누른 키: (아무 키나 눌러 보세요)", bg=pal.BTN, fg=pal.OKC,
                                  font=(FONT, 10, "bold"), width=28, anchor="w")
         self.lbl_last.pack(side="left")
-        self.btn_seq = Btn(f2, text="레인 순서대로 지정", command=self.seq_start, bg=pal.BTN, fg=pal.FG,
+        self.btn_seq = Btn(f2, text="레인 순서대로 지정", hold=("그만",), command=self.seq_start, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9))
         self.btn_seq.pack(side="left", padx=6)
         self.lbl_seq = tk.Label(f2, text="", bg=pal.BG, fg=pal.OKC, font=(FONT, 10, "bold"))
@@ -3285,13 +3317,13 @@ class CoachWindow:
         fb.pack(fill="x", padx=8, pady=(2, 8))
         Btn(fb, text="닫기", command=top.destroy, bg=pal.BTN, fg=pal.FG, relief="flat",
                   font=(FONT, 9), padx=8).pack(side="right")
-        self.btn_src = Btn(fb, text="근거 자료 보기", command=self.toggle_src, bg=pal.BTN, fg=pal.FG,
+        self.btn_src = Btn(fb, text="근거 자료 보기", hold=("오답노트로 돌아가기",), command=self.toggle_src, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9), padx=8)
         self.btn_src.pack(side="right", padx=4)
-        self.btn_tip = Btn(fb, text="리듬게임 팁 펼치기", command=self.toggle_tips, bg=pal.BTN, fg=pal.FG,
+        self.btn_tip = Btn(fb, text="리듬게임 팁 펼치기", hold=("리듬게임 팁 접기",), command=self.toggle_tips, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9), padx=8)
         self.btn_tip.pack(side="right")
-        self.btn_num = Btn(fb, text="숫자까지 자세히 보기", command=self.toggle_num, bg=pal.BTN, fg=pal.FG,
+        self.btn_num = Btn(fb, text="숫자까지 자세히 보기", hold=("간단히 보기",), command=self.toggle_num, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9), padx=8)
         self.btn_num.pack(side="left")
         self.btn_rep = Btn(fb, text="이 곡 리플레이", command=self.on_replay, bg=pal.BTN, fg=pal.FG,
@@ -3439,8 +3471,9 @@ class CoachWindow:
             H, x = 6 + len(rows) * h, x0 + (x1 - x0) * avg / top
             cv.create_line(x, 2, x, H, fill=pal.FG, dash=(3, 3))
             cv.create_text(max(x0 + 40, min(x1 - 40, x)), H + 8, text="내 평균 %.1f%%" % (avg * 100), fill=pal.FG, font=(FONT, 8))
-            if int(cv["height"]) != H + 18:
-                cv.configure(height=H + 18)
+            full = 24 + max(min(8, len(b[3])) for b in self.bars) * h      # 셋 중 가장 긴 것에 맞춤: 바꿔 봐도 아래 글이 안 밀리게
+            if int(cv["height"]) != full:
+                cv.configure(height=full)
         for k in reversed(range(len(self.bars))):
             b = Btn(hd, text=self.bars[k][0], command=lambda k=k: show(k), bg=pal.BTN, fg=pal.FG, relief="flat", font=(FONT, 9), padx=8)
             b.pack(side="right", padx=(4, 0))
