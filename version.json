@@ -1,19 +1,18 @@
 {
- "version": "0.7.4",
+ "version": "0.7.5",
  "notes": [
-  "튜토리얼에서 5B 가운데 레인 키를 두 개 정할 수 있어요",
-  "끄는 데 몇 초씩 걸리던 것과 바로 다시 켜지 못하던 것을 고쳤어요",
-  "영역 보정 창이 X로 바로 닫혀요"
+  "패턴 분류에 [따닥]이 생겼어요. [그 밖] 줄은 없앴어요.",
+  "숫자 칸 화살표를 한 번 눌렀는데 숫자가 멋대로 계속 올라갈 수 있던 것을 고쳤어요. 판정 타이밍이 게임과 같은 숫자인지 한 번 확인해 주세요."
  ],
- "bytes": 1842895,
+ "bytes": 1845621,
  "files": {
-  "COACH.md": "37a699e7405657f7d127f9db7857ee183767ca9a306ddbe775559ce59ea39c57",
+  "COACH.md": "3fe47b4011a3d4c8c43bb53b6f8bcaa0a1cdea201ba87a28df60ad1bac2de07f",
   "INSTALL.bat": "c87e3e4f7abbc809cfdb8496c8f36732d0db7f1441d053416b2d40bb8c58970b",
   "install.ps1": "9f7d6e81203e7534b1cb314146f142cfbe498b57f2dd547a49390c1f5748a151",
   "LICENSE": "1dc4079bd1829793a637fd0c2defd96cc651f8318813fabc8dbf32d63c9c0600",
   "main.py": "8adb5a49577873b6280b79bad54f70ddfd9da30281212e3b84082c87b1dec504",
-  "MANUAL.txt": "2528f382fe0da32d52fbfb3d5cdaa28ccefe3035bd69e823da634d310c8eafcc",
-  "README.md": "54a0c7b52532735ee3259ff8f287dec12911e891f8df3eb465665be5732e91c3",
+  "MANUAL.txt": "da6e24bd8fffd57c97ba800129248f96ebe77e98e1cc5d0527295933aee17cee",
+  "README.md": "0c4fad54c0bdfec6706b4f7a88de1471bbb708b490e2643e3e4855a17ab0d373",
   "requirements.txt": "f2813a1d9487512cd986123bea9998b15caf41725754df1916eb6c552eba3182",
   "run_dev.bat": "c3c509ca771c01239c2db0188907e723d3db95e3dfbef6ba38de602726c159dc",
   "START.bat": "d72ef2cbd9c2d220fe96a73edc604a350946abeb8b746e07301621000ac16937",
@@ -21,15 +20,15 @@
   "dmjudge/autoset.py": "986c84f23a20197f4c5a8e491befe56309fb0dc35f4462fb9629069447176960",
   "dmjudge/calibrate.py": "97207ab0f0b850981dc5b52df32140aa2da3849ccc1f6fca78e3c24d548bd74b",
   "dmjudge/capture.py": "8fad0de4bc233f04ea4145fcc5a778f75d273b53a3daa61f6039422bb78a9261",
-  "dmjudge/coach.py": "c89c025bda6ab1a7468c7d92f5aa175c01d3d804ad1693e594c798761bd6e4fd",
-  "dmjudge/coach_text.py": "3f7110cf563943869a726c1b15612a9417924c244e48b3e33f223bc7df405096",
+  "dmjudge/coach.py": "bb23583f34c587bbd1b0ce91c5e42867c7ee430102de8f9b8467dff9f02b1bfb",
+  "dmjudge/coach_text.py": "462a3fdc5d83fe099f13e71928a134dee2623e3e00160170810ca2d71be6725a",
   "dmjudge/config.py": "c72a299470e3e8e2aaf2b22e5efc842be6e58a1adba7d0b6244fd6aaab9571e9",
   "dmjudge/edition.py": "d651dc5f9e7cec9e156ba003c528ce45f9a15cf36eccfa075bb70ad7202a8093",
   "dmjudge/gamewin.py": "01407c4260995ba0a5d0e1ed17956fb32fa58218b205a3e2f6e870cbe4076812",
   "dmjudge/ind_render.py": "8f8909927335f41aca73f11a7a487279f02cc8aa9499b04c23e19db26e067c82",
   "dmjudge/ind_state.py": "bf914c681b21ed97cda70f32657556b99a7d419d0a4481eec36e150f50cb13ad",
   "dmjudge/keys_win.py": "62316bfa622a9f126ca72daff2b73a8d4eef2648e888e54024382146cf20021a",
-  "dmjudge/look.py": "a3765ea7f238e3accbaa58ff98412a81c19b7671283193f7d3595b23a3dfd5a3",
+  "dmjudge/look.py": "6235f157e2868bce2415980168e8945567bbe6833f64d9f50a8f0421e2032301",
   "dmjudge/obs_server.py": "4447ab87c6ccdb51b9f62baa18e92826d7535d331a378ff0ae9ea0342e6161e2",
   "dmjudge/power.py": "2c2c5f83a45777035f137972900bcc2254708d67bc444b96cc05b5abd617b9df",
   "dmjudge/precise.py": "e6e69868ecb9986a8b55eea18b89b23034218504a97a49689f814b7ee7bd1bca",
@@ -41,8 +40,8 @@
   "dmjudge/songs.py": "7132cf5982eaaf18d81d13c063154a2422f8c4dfae9efccc4d47c48e55fcb52d",
   "dmjudge/tracker.py": "2b5937f8c3a2855143f25333022424f222ef7b495ec53c54710bd1d32dc10811",
   "dmjudge/tutorial.py": "285ddc4ba0722302b7ddd65fecf7540ff92e4f2c898843dca3d29be010baef53",
-  "dmjudge/ui.py": "979fbac2a405f1236bb21b4f23f5471e5d28da94bd24efcc2480c7528b8f1f63",
-  "dmjudge/update.py": "ec4d1e1b04c54bd49af751399ab2a36da7a7daf7b7698f3d2da99001f679f328",
+  "dmjudge/ui.py": "b79b5ad7fc7362015d5b3259ab8af2563929bfaeed8d830c985e529a1f238895",
+  "dmjudge/update.py": "c8b1a45881bd1565c950e7c04c9a0f3de3b6ce1236230a6ab63e86c4c37e8159",
   "dmjudge/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
  }
 }
