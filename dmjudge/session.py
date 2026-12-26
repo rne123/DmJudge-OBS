@@ -958,9 +958,9 @@ class Session:
             try:
                 while True:
                     self._coach_again = False
-                    rep, adv, prev, st = self.coach_make()
+                    rep, adv, _ = self.coach_make()
                     if rep is not None:
-                        self.coach_last = (rep, adv, prev)
+                        self.coach_last = (rep, adv)
                     if not self._coach_again:
                         break
             except Exception:
@@ -977,7 +977,7 @@ class Session:
                 self.results[-1].get("ts") if self.results else None, self.active_mode(), json.dumps(self.cfg, sort_keys=True, default=str))
 
     def coach_make(self):
-        """마지막 곡의 오답노트 → (보고서, 오답, 지난 곡 기록, 곡 시작). 곡이 끝났을 때 계산해 둔 것이 있으면 그대로 돌려준다.
+        """마지막 곡의 오답노트 → (보고서, 오답, 곡 시작). 곡이 끝났을 때 계산해 둔 것이 있으면 그대로 돌려준다.
         오래 걸릴 수 있어(1초 안팎) 화면 스레드에서 부르지 않는다"""
         from . import coach
         with self._coach_lock:
@@ -986,20 +986,15 @@ class Session:
             if memo is not None and memo[0] == key:
                 return memo[1]
             rep, st = coach.from_session(self)
-            adv, prev = [], None
+            adv = []
             if rep is not None:
                 adv = coach.advise(rep, self.cfg)
                 if getattr(self, "coach_hist", None) is None:
                     self.coach_hist = coach.load_history()
                 hist = self.coach_hist
-                for h in reversed(hist):
-                    if h.get("mode") == rep["mode"] and (st is None or h.get("start") is None
-                                                          or abs(h["start"] - st) >= 3000.0):
-                        prev = h
-                        break
-                coach.record(hist, rep, adv, judge=self.judge_kind(), start_t=st)
+                coach.record(hist, rep, judge=self.judge_kind(), start_t=st)
                 coach.save_history(hist)
-            out = (rep, adv, prev, st)
+            out = (rep, adv, st)
             self._coach_memo = (key, out)
             return out
 
@@ -1009,7 +1004,7 @@ class Session:
             memo = self._coach_memo
             if memo is None or memo[1][0] is None or memo[0] != self._coach_key():
                 return None
-            return memo[1][0], memo[1][3]
+            return memo[1][0], memo[1][2]
 
     def add_manual_result(self, non100):
         """결과 화면을 못 읽었을 때: 방금 끝난 곡에 '100% 아닌 개수'를 직접 넣음"""

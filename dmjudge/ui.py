@@ -1227,13 +1227,21 @@ class App(GraphDraw):
 
     # ===== 탭: 오답노트·기록
     def _build_rec(self, t):
-        b = self._card(t, "오답노트", "방금 친 곡에서 어디서 밀리고 당겼는지 박자·패턴별로 짚어줘요.")
-        self._btn(b, "오답노트 열기", self.on_coach, primary=True).pack(anchor="w")
+        b = self._card(t, "오답노트", "친 곡에서 어디서 밀리고 당겼는지 박자·패턴별로 짚어줘요.")
+        f = WrapFrame(b, bg=pal.CARD)
+        f.pack(fill="x")
+        k = self._btn(f, "오답노트 열기", None, primary=True)              # 눈에 띄라고 두는 표시: 안 눌림. 여는 것은 옆의 목록으로
+        k.configure(cursor="arrow", activebackground=pal.OKC)
+        f.add(k, 0, 6)
+        self.cb_coach = self._song_box(f, self._show_coach)
+        f.add(self.cb_coach, 0, 6)
         b = self._card(t, "리플레이", "복원한 채보 위에 내가 누른 키를 겹쳐서 게임처럼 다시 봐요.")
         f = WrapFrame(b, bg=pal.CARD)
         f.pack(fill="x")
         f.add(self._btn(f, "방금 친 곡", self.on_replay, bold=True), 0, 6)
         f.add(self._btn(f, "저장한 기록에서 고르기", self.on_replay_file), 0, 6)
+        self.cb_songs = self._song_box(f, self._show_replay)
+        f.add(self.cb_songs, 0, 6)
         b = self._card(t, "기록 저장", "켜 두면 곡이 끝날 때마다 결과 화면 사진과 친 기록을 곡 이름으로 저장해요.")
         self.var_rec = tk.IntVar(value=1 if self.cfg.get("record_save") else 0)
         f = WrapFrame(b, bg=pal.CARD)
@@ -1242,6 +1250,7 @@ class App(GraphDraw):
         f.add(self._btn(f, "폴더 열기", self.on_record_dir), 0, 6)
         f.add(self._btn(f, "기록 불러오기", self.on_load), 0, 6)
         f.add(self._btn(f, "지금까지 CSV로 저장", self.on_csv), 0, 6)
+        f.add(self._btn(f, "곡 목록 갱신", self.on_songs), 0, 6)
 
     # ===== 탭: 설정 (위의 버튼으로 네 쪽을 오감)
     SET_PAGES = ("화면·키", "인디케이터", "창·기록", "색")
@@ -2272,14 +2281,92 @@ class App(GraphDraw):
         return replay.open_last(self)
 
     def on_replay_file(self):
-        """저장한 기록을 골라 리플레이 (여러 곡이 들어 있으면 곡을 고를 수 있게 기록 보기 창으로)"""
-        def show(name, cfg, songs):
-            if len(songs) > 1:
-                RecordViewer(self, name, cfg, songs)
+        """저장한 기록을 골라 리플레이"""
+        self._pick_record(self._show_replay)
+
+    def _show_replay(self, name, cfg, songs):
+        """여러 곡이 들어 있으면 곡을 고를 수 있게 기록 보기 창으로"""
+        if len(songs) > 1:
+            RecordViewer(self, name, cfg, songs)
+            return
+        from . import replay
+        replay.open_song(self, songs[0], cfg, name.replace("_raw.csv", ""))
+
+    def _show_coach(self, name, cfg, songs):
+        """고른 곡의 오답노트. 여러 곡이 들어 있으면 곡을 고를 수 있게 기록 보기 창으로"""
+        if len(songs) > 1:
+            RecordViewer(self, name, cfg, songs)
+            return
+        from . import record
+        from .session import SongView
+        w = dict(record.list_songs(record.record_dir(self.cfg))).get(name, name.replace("_raw.csv", "")).split(" · ")
+        from . import replay
+        make = SongView(songs[0], cfg).report
+        CoachWindow(self, make=make, cfg=cfg, title="%s (%s)" % (w[-1], w[0]) if len(w) > 1 else w[0],
+                    replay=lambda: replay.open_song(self, songs[0], cfg, name.replace("_raw.csv", ""), make),
+                    at=(songs[0]["start"], record.when_of(name)))
+
+    def on_songs(self):
+        """[곡 목록 갱신]: 새 팩이 나왔을 때 곡 이름을 제대로 알아보게"""
+        from . import songs
+        if getattr(self, "_songs_busy", False):
+            return
+        self._songs_busy, res = True, {}
+
+        def work():
+            try:
+                res["r"] = songs.refresh()
+            except PermissionError:
+                res["err"] = "곡 목록을 저장하지 못했어요. 디맥냥이 폴더에 쓸 수 있는지 봐 주세요."
+            except OSError:                                # 인터넷이 안 됨 (받는 쪽 오류도 여기로 옴)
+                res["err"] = "곡 목록을 받지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요."
+            except Exception:
+                C.log_error("곡 목록 갱신")
+                res["err"] = "받은 곡 목록이 이상해서 넣지 않았어요. 지금 목록을 그대로 써요."
+        th = threading.Thread(target=work, daemon=True)
+
+        def wait():
+            if th.is_alive():
+                self.root.after(30, wait)
                 return
-            from . import replay
-            replay.open_song(self, songs[0], cfg, name.replace("_raw.csv", ""))
-        self._pick_record(show)
+            self._songs_busy = False
+            if "err" in res:
+                self.set_status(msg=res["err"])
+                return
+            new, n = res["r"]
+            self.set_status(msg="새 곡 %d개를 넣었어요: %s%s" % (len(new), ", ".join(new[:5]), " …" if len(new) > 5 else "") if new else
+                            "곡 목록이 최신이에요. (%d곡)" % n)
+        self.set_status(msg="곡 목록을 받는 중…")
+        th.start()
+        self.root.after(30, wait)
+
+    SONG_BOX = "친 곡 목록"
+
+    def _song_box(self, parent, then):
+        """그동안 친 곡 목록: 펼쳐서 누르면 바로 그 곡을 읽어 then(파일 이름, 설정, 곡들)"""
+        from . import record
+        ttk.Style().configure("Song.TCombobox", postoffset=(0, 0, 130, 0))     # 펼친 목록은 칸보다 넓게 (긴 곡 이름)
+        cb = ttk.Combobox(parent, state="readonly", width=26, height=18, font=(FONT, 9), style="Song.TCombobox")
+        cb.set(self.SONG_BOX)
+        files = []
+
+        def fill():                                        # 펼칠 때마다 새로 (방금 친 곡도 나오게)
+            rows = record.list_songs(record.record_dir(self.cfg))
+            files[:] = [f for f, _ in rows]
+            cb.configure(values=[t for _, t in rows] or ["저장된 곡이 없어요"])
+            pop = cb.tk.call("ttk::combobox::PopdownWindow", cb)
+            cb.tk.call("%s.f.l" % pop, "configure", "-justify", "left")
+
+        def pick(e):
+            i = cb.current()
+            cb.set(self.SONG_BOX)
+            cb.selection_clear()
+            if 0 <= i < len(files):
+                self._read_record(os.path.join(record.record_dir(self.cfg), files[i]), then)
+        cb.configure(postcommand=fill)
+        cb.bind("<<ComboboxSelected>>", pick)
+        cb.bind("<MouseWheel>", lambda e: "break")         # 펼치지 않고 휠만 굴려서 곡이 열리지 않게
+        return cb
 
     def _pick_record(self, then):
         """저장한 기록을 골라 then(파일 이름, 설정, 곡들). 읽는 데 0.2~0.5초 걸려 따로 읽는다 (창이 멈추지 않게)"""
@@ -2295,7 +2382,12 @@ class App(GraphDraw):
             q = p[:-4] + "_raw.csv"
             if os.path.exists(q):
                 p = q
+        self._read_record(p, then)
+
+    def _read_record(self, p, then):
         from .session import replay_raw
+        if getattr(self, "_load_busy", False):
+            return
         self._load_busy, res = True, {}
 
         def work():
@@ -3067,16 +3159,17 @@ class RecordViewer(GraphDraw):
                 len(self.songs), oa["best_setting"], oa["rate_best"], ja, oa["rate_now"])
         return t
 
-    def on_replay(self):
+    def on_replay(self, i=None):
         from . import replay
-        i = self.song_names.index(self.song_var.get()) if self.song_var.get() in self.song_names else len(self.songs) - 1
+        if i is None:
+            i = self.song_names.index(self.song_var.get()) if self.song_var.get() in self.song_names else len(self.songs) - 1
         nm = self.name.replace("_raw.csv", "")
         return replay.open_song(self.app, self.songs[i], self.cfg, nm + (" (%d번째 곡)" % (i + 1) if len(self.songs) > 1 else ""),
                                 self.views[i].report)
 
     def on_coach(self):
         i = self.song_names.index(self.song_var.get()) if self.song_var.get() in self.song_names else len(self.songs) - 1
-        CoachWindow(self.app, make=self.views[i].report, cfg=self.cfg, title="불러온 곡 %d" % (i + 1))
+        CoachWindow(self.app, make=self.views[i].report, cfg=self.cfg, title="불러온 곡 %d" % (i + 1), replay=lambda: self.on_replay(i))
 
     def _pattern_rows(self):
         """패턴 띠: 처음 볼 때만 따로 계산하고, 다 되면 다시 그린다"""
@@ -3152,16 +3245,20 @@ class RecordViewer(GraphDraw):
 class CoachWindow:
     """오답노트 창: 첫 화면은 무엇을 · 어디서 · 이렇게 고치기만, [숫자까지 자세히 보기]를 누르면 수치와 표까지"""
 
-    def __init__(self, app, make=None, cfg=None, title=None):
-        """make: 보고서를 만드는 함수 (없으면 측정 중인 세션의 마지막 곡). 계산은 별도 스레드에서 해서 창이 멈추지 않는다"""
+    def __init__(self, app, make=None, cfg=None, title=None, replay=None, at=None):
+        """at: 전에 친 곡이면 (곡 시작, 저장한 때) — 쌓인 기록 전부로 찾은 내 습관도 보여 줌.
+        replay: 이 곡 리플레이를 여는 함수 (방금 친 곡이면 없음 → 만들 때 잡아 둔 것으로).
+        make: 보고서를 만드는 함수 (없으면 측정 중인 세션의 마지막 곡). 계산은 별도 스레드에서 해서 창이 멈추지 않는다"""
         from . import coach
         self.app = app
         self.coach = coach
         self.cfg = cfg or app.cfg
         self.make = make
+        self.replay, self.at = replay, at
         title = title or ("방금 친 곡" if make is None else "불러온 곡")
         self.lines = [("p", "오답노트를 만들고 있어요…")]
         self._got = None                     # 계산이 끝나면 보여 줄 글
+        self.bars, self.bar_i = [], None     # 패턴 막대그래프 자료, 보고 있는 것
 
         top = self.top = tk.Toplevel(app.root)
         top.title("오답노트 - " + title)
@@ -3197,6 +3294,8 @@ class CoachWindow:
         self.btn_num = Btn(fb, text="숫자까지 자세히 보기", command=self.toggle_num, bg=pal.BTN, fg=pal.FG,
                                  relief="flat", font=(FONT, 9), padx=8)
         self.btn_num.pack(side="left")
+        self.btn_rep = Btn(fb, text="이 곡 리플레이", command=self.on_replay, bg=pal.BTN, fg=pal.FG,
+                                 relief="flat", font=(FONT, 9), padx=8)      # 다 만들어지면 나옴
         self.src_on = self.tips_on = self.num_on = False   # 근거 자료 / 오답노트 끝에 팁 / 수치와 표
         self.brief = self.lines
         self.render(self.lines)
@@ -3205,22 +3304,41 @@ class CoachWindow:
 
     def _work(self, title):
         """보고서를 만들어 글로 (별도 스레드: 여기서 화면을 건드리지 않음)"""
-        coach, rev, trend, pool = self.coach, None, None, None
+        coach, hist, trend, habit = self.coach, None, None, (None, None)
         try:
             if self.make is not None:
                 rep = self.make()
                 adv = coach.advise(rep, self.cfg) if rep else []
+                if rep and self.at:
+                    hist = getattr(self.app.ses, "coach_hist", None) or coach.load_history()
             else:
                 ses = self.app.ses
-                rep, adv, prev, _ = ses.coach_make()
+                rep, adv, st = ses.coach_make()
                 if rep:
-                    rev = coach.review(prev, rep, adv) if prev else None
-                    trend, _ = coach.trend_advice(ses.coach_hist, rep["mode"])
-                    pool = coach.pooled(ses.coach_hist, rep["mode"])
-            kw = dict(trend=trend, title=title, rev=rev, pool=pool)
-            self._got = coach.brief_text(rep, adv, self.cfg, **kw), coach.report_text(rep, adv, self.cfg, **kw)
+                    from . import replay
+                    src = replay.session_src(ses, rep, st)
+                    self.replay = lambda: replay.open_src(self.app, src)
+                    hist = ses.coach_hist
+            if rep and hist is not None:                     # 남의 기록일 수 있는 [기록 불러오기]에는 내 습관을 안 붙임
+                try:
+                    from . import coach_habit
+                    trend, _ = coach.trend_advice(hist, rep["mode"])
+                    habit = [coach_habit.lines(hist, rep["mode"], self.cfg, full) for full in (False, True)]
+                except Exception:
+                    C.log_error("내 습관")
+            if rep:
+                try:
+                    self.bars = coach.pattern_bars(rep, getattr(self.app.ses, "coach_hist", None) or coach.load_history())
+                except Exception:
+                    C.log_error("패턴 막대그래프")
+            if not rep:
+                self.replay = None
+            kw = dict(trend=trend, title=title)
+            self._got = (coach.brief_text(rep, adv, self.cfg, habit=habit[0], **kw),
+                         coach.report_text(rep, adv, self.cfg, habit=habit[1], **kw))
         except Exception as ex:
             C.log_error("오답노트 창")
+            self.replay = None
             self._got = ([("h", "오답노트"), ("p", "분석하지 못했어요: %r" % (ex,))],) * 2
 
     def _wait(self):
@@ -3230,7 +3348,12 @@ class CoachWindow:
             self.top.after(30, self._wait)
             return
         self.brief, self.lines = self._got
+        if self.replay:
+            self.btn_rep.pack(side="left", padx=4)
         self._draw_view()
+
+    def on_replay(self):
+        return self.replay()
 
     def render(self, lines, add=False):
         tx = self.tx
@@ -3278,6 +3401,68 @@ class CoachWindow:
         if not self.tips_on:
             self.tx.yview(getattr(self, "_back", "1.0"))
 
+    def _put_bars(self):
+        """맨 위에 '많이 나가는 패턴' 막대그래프 (글과 같이 스크롤됨. 글을 새로 쓰면 지워지므로 그때마다 새로 만듦)"""
+        tx, bg = self.tx, pal.FIELD
+        if self.bar_i is None:
+            self.bar_i = 0                                   # 처음에는 이 곡
+        fr = tk.Frame(tx, bg=bg)
+        hd = tk.Frame(fr, bg=bg)
+        hd.pack(fill="x")
+        tk.Label(hd, text="많이 나가는 패턴", bg=bg, fg=pal.OKC, font=(FONT, 12, "bold")).pack(side="left")
+        cv = tk.Canvas(fr, bg=bg, highlightthickness=0, height=10)
+        btns = []
+
+        def show(i):
+            self.bar_i = i
+            for k, b in enumerate(btns):
+                b.configure(bg=pal.OKC if k == i else pal.BTN, fg=pal.INK if k == i else pal.FG)
+            draw()
+
+        def draw(e=None):
+            W = cv.winfo_width()
+            cv.delete("all")
+            if W < 200:
+                return
+            _, _, avg, rows = self.bars[self.bar_i]
+            rows = rows[:8]
+            x0, x1, h = 108, W - 132, 24
+            top = max([r[1] for r in rows] + [avg]) or 1.0
+            for k, (nm, p, o, n) in enumerate(rows):
+                y = 6 + k * h
+                cv.create_text(x0 - 10, y + 9, text=nm, anchor="e", fill=pal.FG, font=(FONT, 9))
+                cv.create_rectangle(x0, y, x1, y + 18, fill=pal.CARD, width=0)
+                if o:
+                    cv.create_rectangle(x0, y, x0 + max(2, (x1 - x0) * p / top), y + 18, fill=pal.OKC if p > avg else pal.DIM, width=0)
+                cv.create_text(x1 + 8, y + 9, text="%.1f%%" % (p * 100), anchor="w", fill=pal.FG, font=(FONT, 9, "bold"))
+                cv.create_text(W - 4, y + 9, text="%s/%s" % (format(o, ","), format(n, ",")), anchor="e", fill=pal.DIM, font=(FONT, 8))
+            H, x = 6 + len(rows) * h, x0 + (x1 - x0) * avg / top
+            cv.create_line(x, 2, x, H, fill=pal.FG, dash=(3, 3))
+            cv.create_text(max(x0 + 40, min(x1 - 40, x)), H + 8, text="내 평균 %.1f%%" % (avg * 100), fill=pal.FG, font=(FONT, 8))
+            if int(cv["height"]) != H + 18:
+                cv.configure(height=H + 18)
+        for k in reversed(range(len(self.bars))):
+            b = Btn(hd, text=self.bars[k][0], command=lambda k=k: show(k), bg=pal.BTN, fg=pal.FG, relief="flat", font=(FONT, 9), padx=8)
+            b.pack(side="right", padx=(4, 0))
+            btns.insert(0, b)
+        tk.Label(fr, text="친 노트 중 100% 범위 밖으로 나간 비율이에요. 놓친 노트는 안 셌어요.", bg=bg, fg=pal.DIM, font=(FONT, 9),
+                 anchor="w").pack(fill="x", pady=(2, 4))
+        cv.pack(fill="x")
+        cv.bind("<Configure>", draw)
+        fit = lambda e=None: fr.winfo_exists() and hold.configure(width=max(300, tx.winfo_width() - 28))
+        hold = tk.Frame(fr, bg=bg, height=1, width=max(300, tx.winfo_width() - 28))      # 글 칸 폭에 맞춤
+        hold.pack()
+        tx.bind("<Configure>", fit)
+        for w in [fr, hd, cv, hold] + hd.winfo_children() + fr.winfo_children():
+            w.bind("<MouseWheel>", lambda e: (tx.yview_scroll(-3 if e.delta > 0 else 3, "units"), "break")[1])
+        show(self.bar_i)
+        self.bar_cv, self.bar_btns = cv, btns
+        tx.configure(state="normal")
+        tx.window_create("1.0", window=fr)
+        tx.insert("1.1", "\n")
+        tx.configure(state="disabled")
+        tx.yview_moveto(0)
+
     def _draw_view(self):
         self.btn_src.configure(text="오답노트로 돌아가기" if self.src_on else "근거 자료 보기")
         self.btn_tip.configure(text="리듬게임 팁 접기" if self.tips_on and not self.src_on else "리듬게임 팁 펼치기")
@@ -3285,6 +3470,8 @@ class CoachWindow:
             return self.render(self.coach.sources_text(self.lines))
         self.btn_num.configure(text="간단히 보기" if self.num_on else "숫자까지 자세히 보기")
         self.render(self.lines if self.num_on else self.brief)
+        if self.bars:
+            self._put_bars()
         if self.tips_on:
             at = self.tx.index("end-1c")
             self.render(self.coach.tips_text(), add=True)

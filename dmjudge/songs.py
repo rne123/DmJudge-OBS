@@ -1,6 +1,7 @@
 """곡 맞추기: 결과 화면에서 읽은(OCR) 제목·작곡가를 수록곡 DB와 비교해 가장 비슷한 곡을 고른다.
 
 - DB: songdb.json — V-ARCHIVE OPEN API의 곡 목록(/db/v2/songs.json)을 받아 둔 사본.
+  [곡 목록 갱신]으로 받은 것(songdb_user.json, 설정 파일 옆)이 있으면 둘 중 새로운 쪽을 쓴다.
   곡마다 제목·작곡가·DLC·패턴(버튼 → 난이도 → [레벨, 층, 태그])만 있고 채보 데이터는 없다.
   (V-ARCHIVE: "누구나 OPEN API로 서비스·도구를 자유롭게 만들어 쓸 수 있음", 데이터 정확성·유지는 보장 안 됨)
 - OCR은 몇 글자 틀리거나 빠뜨리기 쉬우므로, 대소문자·띄어쓰기·기호를 지운 뒤 글자 순서 유사도로 비교한다.
@@ -35,17 +36,62 @@ def load():
     global _DB
     if _DB is not None:
         return _DB
+    # 받은 날짜가 새로운 것부터. 읽을 수 없으면 다음 것. 둘 다 없으면 이름은 '확인필요'로 저장됨
     out = []
-    try:
-        with open(_here("songdb.json"), encoding="utf-8") as f:
-            for s in json.load(f)["songs"]:
-                s = dict(s)
-                s["n"], s["nc"] = norm(s["name"]), norm(s.get("composer", ""))
-                out.append(s)
-    except (OSError, ValueError, KeyError):
-        pass                                      # 곡 목록이 없으면 이름은 '확인필요'로 저장됨
+    for _, i, p in sorted(((_saved(p), i, p) for i, p in enumerate((_here("songdb.json"), _user_file()))), reverse=True):
+        try:
+            with open(p, encoding="utf-8") as f:
+                out = [dict(s, n=norm(s["name"]), nc=norm(s.get("composer", ""))) for s in json.load(f)["songs"]]
+            if out:
+                break
+        except (OSError, ValueError, KeyError, TypeError):
+            out = []
     _DB = out
     return _DB
+
+
+URL = "https://v-archive.net/db/v2/songs.json"
+
+
+def _user_file():
+    from .config import app_dir
+    return os.path.join(app_dir(), "songdb_user.json")
+
+
+def _saved(p):
+    """그 목록을 받은 날짜 ('2026-12-23'), 못 읽으면 빈 글"""
+    try:
+        with open(p, encoding="utf-8") as f:
+            return str(json.load(f)["meta"]["saved"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def convert(raw):
+    """V-ARCHIVE 곡 목록 → songdb.json 모양의 곡들"""
+    out = []
+    for s in raw:
+        p = {b: {d: [int(x["level"]), x.get("floorName"), ["%s:%s" % (t["tagGroup"], t["tagCode"]) for t in x.get("tags") or []]]
+                 for d, x in m.items()} for b, m in s["patterns"].items()}
+        if not s["name"]:
+            raise ValueError("이름 없는 곡")
+        out.append({"id": int(s["title"]), "name": str(s["name"]), "composer": str(s.get("composer") or ""), "dlc": s.get("dlcCode"), "p": p})
+    return out
+
+
+def refresh(get=None):
+    """최신 곡 목록을 받아 저장 (받기만 함). 반환: (새 곡 이름들, 전체 곡 수). 안 되면 예외를 내고 지금 목록은 그대로 둠"""
+    global _DB
+    import time
+    from . import update
+    raw = json.loads((get or (lambda: update._get(URL, 8 * 1024 * 1024)))().decode("utf-8"))
+    new, old = convert(raw), load()
+    if len(new) < max(1, len(old) * 0.9):             # 덜 받았거나 모양이 바뀐 목록으로 덮지 않게
+        raise ValueError("곡이 너무 적어요: %d" % len(new))
+    ids = {s["id"] for s in old}
+    update._save(_user_file(), {"meta": {"source": "V-ARCHIVE OPEN API /db/v2/songs.json", "saved": time.strftime("%Y-%m-%d")}, "songs": new})
+    _DB = None
+    return [s["name"] for s in new if s["id"] not in ids], len(load())
 
 
 def _score(q, n):

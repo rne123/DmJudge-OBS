@@ -109,13 +109,16 @@ def from_session(ses):
     """방금 끝난 곡 → Data (못 만들면 None)"""
     from . import coach
     rep, start = ses.coach_ready() or coach.from_session(ses)      # 곡이 끝났을 때 만들어 둔 보고서가 있으면 그것으로
-    if not rep:
-        return None
+    return build(*session_src(ses, rep, start), "방금 친 곡") if rep else None
+
+
+def session_src(ses, rep, start):
+    """방금 끝난 곡의 보고서 + 그 곡에서 누른 키 → build에 넣을 것 (다음 곡을 쳐도 이 곡을 볼 수 있게 미리 잡아 둠)"""
     ts = [rep["t0"] + x["t"] for x in rep["notes"]]
     keys = [(float(r[4]), r[2], bool(int(r[3]))) for r in list(ses.raw[-150000:])
             if len(r) > 4 and r[1] == "key" and start - 2000.0 <= float(r[4]) <= max(ts) + 2000.0]
     js = float(ses.cfg.get("judge_setting_ms", 0)) + float(ses.cfg.get("calib_ms", 0.0))
-    return build(rep, keys, ses.cfg, js, "방금 친 곡")
+    return rep, keys, ses.cfg, js
 
 
 def _note_color(ch, n):
@@ -1016,6 +1019,11 @@ def window_class():
 def open_song(app, sg, cfg, name="", report=None):
     """기록의 곡 하나를 리플레이 창으로"""
     return _open(app, lambda: from_song(sg, cfg, name, report))
+
+
+def open_src(app, src):
+    """session_src로 잡아 둔 곡을 리플레이 창으로"""
+    return _open(app, lambda: build(*src, "방금 친 곡"))
 
 
 def open_last(app):

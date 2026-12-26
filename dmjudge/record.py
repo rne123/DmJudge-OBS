@@ -360,6 +360,42 @@ def _write_new(cfg, rows, name):
         return base
 
 
+def when_of(name):
+    """자동 저장한 기록의 파일 이름에 적힌 때 (초). 다른 이름이면 None"""
+    import re
+    m = re.search(r"_(\d{8})_(\d{4})(?:_\d+)?_raw\.csv$", name)
+    try:
+        return time.mktime(time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M")) if m else None
+    except ValueError:
+        return None
+
+
+def list_songs(folder):
+    """기록 폴더의 곡들, 새것부터: [(파일 이름, 보여 줄 글)]. 파일 이름만 보고 내용은 읽지 않음"""
+    import re
+    out = []
+    try:
+        es = list(os.scandir(folder))
+    except OSError:
+        return out
+    for e in es:
+        if not e.name.endswith("_raw.csv"):
+            continue
+        b = e.name[:-8]
+        m = re.match(r"(.*)_(\dB|모드모름)_([^_]+)_(\d{8})_(\d{4})(?:_(\d+))?$", b)
+        if m:
+            nm, btn, lv, day, hm, k = m.groups()
+            w = ["%s-%s %s:%s" % (day[4:6], day[6:], hm[:2], hm[2:])]              # 긴 곡 이름이 잘려도 구별되게 날짜부터
+            bl = " ".join(([btn] if btn != "모드모름" else []) + ([lv] if lv not in ("결과못읽음", "난이도모름") else []))
+            w += ([bl] if bl else []) + ["이름 모름" if "곡이름모름" in nm else nm]
+            out.append((day + hm, int(k or 1), e.name, " · ".join(w)))
+        else:                                       # 직접 저장한 기록 등
+            t = time.localtime(e.stat().st_mtime)
+            out.append((time.strftime("%Y%m%d%H%M", t), 1, e.name, "%s · %s" % (time.strftime("%m-%d %H:%M", t), b)))
+    out.sort(key=lambda x: x[:2], reverse=True)
+    return [x[2:] for x in out]
+
+
 def _unique(base):
     p, k = base, 2
     while os.path.exists(p + ".jpg") or os.path.exists(p + ".png") or os.path.exists(p + "_raw.csv"):
