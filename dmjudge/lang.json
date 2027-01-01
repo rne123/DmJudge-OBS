@@ -155,17 +155,11 @@
 "移动的只是 DmJudge 的显示。游戏判定、准确率和保存的记录仍以游戏为准。",
 "移動的只是 DmJudge 的顯示。遊戲判定、準確率和儲存的記錄仍以遊戲為準。"
 ],
-"# 영점은 게임 설정과 관계없는 디맥냥이 전용 값이에요. 게임에 넣지 마세요.\n\n영점 = 디제이맥스와 디맥냥이 사이의 오차를 맞추는 값이에요. 게임에는 없는 값이고, 게임의 [판정 타이밍] 설정과는 달라요 (판정 타이밍은 게임 설정 화면 값을 그대로 넣어요).\n\n[영점 조절하기]를 누르고 치면, 곡이 끝나 결과 화면이 나올 때마다 추천이 갱신돼요. 맞는 범위가 ±2 ms 안으로 좁아지면 끝이에요. 영점은 [보정 적용]을 눌러야만 바뀌어요.\n\n한 노트로 방향 보기 (디맥냥이를 게임에 맞춰요)\n· 게임 100%(PERFECT)인데 디맥냥이 +43 ms(FAST) → 디맥냥이가 빠르게 재는 것 → 영점 올리기(+)\n· 게임 100%인데 디맥냥이 −43 ms(SLOW) → 느리게 재는 것 → 영점 내리기(−)\n· 게임 FAST인데 디맥냥이 0 근처 → 내리기(−),  게임 SLOW인데 0 근처 → 올리기(+)\n\n주의: 비교 기준은 게임의 100% 범위(노멀 ±41.67 / 하드 ±20.83)예요. 디맥냥이의 FAST/SLOW는 내가 정한 FAST/SLOW 범위 기준이라, 그 범위가 더 좁으면 게임 100%여도 FAST로 뜨는 게 정상이에요. 얼마나 바꿀지는 한 노트로는 몰라요 (위 예라면 적어도 +1.3 ms). 정확한 값은 [영점 조절하기]로.\n\n빨리 맞추려면: 게임 FAST/SLOW 가이드를 켜고 MX 10 이하 곡을 두 판 치세요. 한 판은 일부러 빠르게(FAST와 90%가 많이), 한 판은 일부러 늦게(SLOW와 90%가 많이) 치면 돼요. 판정 종류와 판정 타이밍은 게임과 디맥냥이에 똑같이 넣어야 해요. 맞추는 동안 친 판은 판정 타이밍 추천에 안 넣어요.\n\n모니터·주사율·해상도·창 모드를 바꾸면 다시 맞춰 주세요. 배속이나 버튼, 키보드를 바꾼 것은 괜찮아요.": [
-"# The sync offset is for DmJudge only. It has nothing to do with the game's settings, so don't enter this number in the game.\n\nThe sync offset lines up DJMAX and DmJudge. It does not exist in the game, and it is not the game's [Judgement Time] setting (for that, copy the number from the game's settings screen as is).\n\nPress [Sync with game] and play. The recommendation updates every time a song ends and the result screen appears. You are done once the matching range narrows to within ±2 ms. The offset only changes when you press [Apply offset].\n\nReading the direction from one note (you are matching DmJudge to the game)\n· Game says 100% (PERFECT) but DmJudge shows +43 ms (FAST) → DmJudge measures early → raise the offset (+)\n· Game says 100% but DmJudge shows −43 ms (SLOW) → it measures late → lower the offset (−)\n· Game says FAST but DmJudge is near 0 → lower (−); game says SLOW but it is near 0 → raise (+)\n\nNote: compare against the game's 100% range (Normal ±41.67 / Hard ±20.83). DmJudge's FAST/SLOW uses the FAST/SLOW range you chose, so if that is narrower, seeing FAST on a game 100% is normal. One note cannot tell you how much to change (in the example above, at least +1.3 ms). Use [Sync with game] for the exact value.\n\nTo finish quickly: turn on the game's FAST/SLOW guide and play two songs at MX 10 or below. Play one early on purpose (lots of FAST and 90%) and one late on purpose (lots of SLOW and 90%). Judgement type and judgement time must be the same in the game and in DmJudge. Songs played while syncing are not used for the judgement time recommendation.\n\nSync again if you change monitor, refresh rate, resolution or window mode. Changing note speed, buttons or keyboard is fine.",
-"# ズレ補正はDmJudge専用の値です。ゲームの設定とは関係ないので、この数字をゲームに入れないでください。\n\nズレ補正は、DJMAXとDmJudgeのずれを合わせる値です。ゲームにはない値で、ゲームの[判定タイミング]設定とは別物です (判定タイミングはゲーム設定画面の値をそのまま入れます)。\n\n[ゲームと合わせる]を押してプレイすると、曲が終わりリザルト画面が出るたびにおすすめが更新されます。合う範囲が±2 ms以内に狭まれば完了です。ズレ補正は[補正を適用]を押したときだけ変わります。\n\n1ノーツで方向を見る (DmJudgeをゲームに合わせます)\n· ゲーム100%(PERFECT)なのにDmJudgeが+43 ms(FAST) → DmJudgeが早く測っている → ズレ補正を上げる(+)\n· ゲーム100%なのにDmJudgeが−43 ms(SLOW) → 遅く測っている → ズレ補正を下げる(−)\n· ゲームFASTなのにDmJudgeが0付近 → 下げる(−)、ゲームSLOWなのに0付近 → 上げる(+)\n\n注意: 比べる基準はゲームの100%範囲(ノーマル±41.67 / ハード±20.83)です。DmJudgeのFAST/SLOWは自分で決めたFAST/SLOW範囲が基準なので、それが狭ければゲーム100%でもFASTと出るのは正常です。どれだけ変えるかは1ノーツでは分かりません (上の例なら少なくとも+1.3 ms)。正確な値は[ゲームと合わせる]で。\n\n早く合わせるには: ゲームのFAST/SLOW ガイドをオンにして、MX 10以下の曲を2回プレイします。1回はわざと早く(FASTと90%が多め)、1回はわざと遅く(SLOWと90%が多め)叩いてください。判定の種類と判定タイミングはゲームとDmJudgeで同じにします。合わせている間のプレイは判定タイミングのおすすめには使いません。\n\nモニター・リフレッシュレート・解像度・ウィンドウモードを変えたら合わせ直してください。ノーツ速度やボタン、キーボードの変更なら大丈夫です。",
-"# 同步值是 DmJudge 专用的数值，与游戏设置无关，请不要把这个数字填进游戏。\n\n同步值是用来对齐 DJMAX 与 DmJudge 之间误差的数值。游戏里没有这个值，也不同于游戏的 [判定时机] 设置 (判定时机请照抄游戏设置画面的数字)。\n\n按 [与游戏同步] 后开始打歌，每次歌曲结束并出现结算画面时推荐值都会更新。匹配范围缩小到 ±2 ms 以内就完成了。只有按下 [应用补正] 时同步值才会改变。\n\n用一个音符判断方向 (让 DmJudge 对齐游戏)\n· 游戏 100%(PERFECT) 但 DmJudge 显示 +43 ms(FAST) → DmJudge 测得偏快 → 调高同步值(+)\n· 游戏 100% 但 DmJudge 显示 −43 ms(SLOW) → 测得偏慢 → 调低同步值(−)\n· 游戏 FAST 但 DmJudge 接近 0 → 调低(−)；游戏 SLOW 但接近 0 → 调高(+)\n\n注意: 比较基准是游戏的 100% 范围 (普通 ±41.67 / 困难 ±20.83)。DmJudge 的 FAST/SLOW 以你设定的 FAST/SLOW 范围为准，如果更窄，游戏 100% 时显示 FAST 也是正常的。一个音符无法判断要改多少 (上例至少 +1.3 ms)。准确数值请用 [与游戏同步]。\n\n想快速完成: 打开游戏的 FAST/SLOW 指示，打两局 MX 10 以下的歌曲。一局故意打快 (多出 FAST 和 90%)，一局故意打慢 (多出 SLOW 和 90%)。判定类型和判定时机在游戏与 DmJudge 中必须一致。校准期间打的歌曲不计入判定时机推荐。\n\n更换显示器、刷新率、分辨率或窗口模式后请重新校准。更改流速、按键数或键盘则不需要。",
-"# 同步值是 DmJudge 專用的數值，與遊戲設定無關，請不要把這個數字填進遊戲。\n\n同步值是用來對齊 DJMAX 與 DmJudge 之間誤差的數值。遊戲裡沒有這個值，也不同於遊戲的 [判定時機] 設定 (判定時機請照抄遊戲設定畫面的數字)。\n\n按 [與遊戲同步] 後開始打歌，每次歌曲結束並出現結算畫面時推薦值都會更新。符合範圍縮小到 ±2 ms 以內就完成了。只有按下 [套用補正] 時同步值才會改變。\n\n用一個音符判斷方向 (讓 DmJudge 對齊遊戲)\n· 遊戲 100%(PERFECT) 但 DmJudge 顯示 +43 ms(FAST) → DmJudge 測得偏快 → 調高同步值(+)\n· 遊戲 100% 但 DmJudge 顯示 −43 ms(SLOW) → 測得偏慢 → 調低同步值(−)\n· 遊戲 FAST 但 DmJudge 接近 0 → 調低(−)；遊戲 SLOW 但接近 0 → 調高(+)\n\n注意: 比較基準是遊戲的 100% 範圍 (普通 ±41.67 / 困難 ±20.83)。DmJudge 的 FAST/SLOW 以你設定的 FAST/SLOW 範圍為準，如果更窄，遊戲 100% 時顯示 FAST 也是正常的。一個音符無法判斷要改多少 (上例至少 +1.3 ms)。準確數值請用 [與遊戲同步]。\n\n想快速完成: 開啟遊戲的 FAST/SLOW 指示，打兩局 MX 10 以下的歌曲。一局故意打快 (多出 FAST 和 90%)，一局故意打慢 (多出 SLOW 和 90%)。判定類型和判定時機在遊戲與 DmJudge 中必須一致。校正期間打的歌曲不計入判定時機推薦。\n\n更換螢幕、更新率、解析度或視窗模式後請重新校正。變更流速、按鍵數或鍵盤則不需要。"
-],
-"MX 10 이하 곡으로 한 판은 빠르게, 한 판은 늦게\n\n1. 게임의 FAST/SLOW 가이드를 켜고, 판정 종류와 판정 타이밍이 디맥냥이와 같은지 봐 주세요.\n\n2. [영점 조절하기]를 누르고 한 판은 일부러 빠르게(FAST와 90%가 많이), 한 판은 일부러 늦게(SLOW와 90%가 많이) 쳐요. 점수는 신경 쓰지 마세요.\n\n3. 추천이 나오면 [보정 적용]을 눌러요.\n\n# 영점은 게임 설정과 관계없는 디맥냥이 전용 값이에요. 게임에 넣지 마세요.": [
-"Songs at MX 10 or below: one early, one late\n\n1. Turn on the game's FAST/SLOW guide and check that judgement type and judgement time match DmJudge.\n\n2. Press [Sync with game], then play one song early on purpose (lots of FAST and 90%) and one late on purpose (lots of SLOW and 90%). Don't worry about the score.\n\n3. When a recommendation appears, press [Apply offset].\n\n# The sync offset is for DmJudge only. It has nothing to do with the game's settings, so don't enter this number in the game.",
-"MX 10以下の曲で、1回は早く、1回は遅く\n\n1. ゲームのFAST/SLOW ガイドをオンにして、判定の種類と判定タイミングがDmJudgeと同じか確認してください。\n\n2. [ゲームと合わせる]を押し、1回はわざと早く(FASTと90%が多め)、1回はわざと遅く(SLOWと90%が多め)叩きます。スコアは気にしないでください。\n\n3. おすすめが出たら[補正を適用]を押します。\n\n# ズレ補正はDmJudge専用の値です。ゲームの設定とは関係ないので、この数字をゲームに入れないでください。",
-"用 MX 10 以下的歌曲，一局打快，一局打慢\n\n1. 打开游戏的 FAST/SLOW 指示，确认判定类型和判定时机与 DmJudge 一致。\n\n2. 按 [与游戏同步]，一局故意打快 (多出 FAST 和 90%)，一局故意打慢 (多出 SLOW 和 90%)。不用在意分数。\n\n3. 出现推荐后按 [应用补正]。\n\n# 同步值是 DmJudge 专用的数值，与游戏设置无关，请不要把这个数字填进游戏。",
-"用 MX 10 以下的歌曲，一局打快，一局打慢\n\n1. 開啟遊戲的 FAST/SLOW 指示，確認判定類型和判定時機與 DmJudge 一致。\n\n2. 按 [與遊戲同步]，一局故意打快 (多出 FAST 和 90%)，一局故意打慢 (多出 SLOW 和 90%)。不用在意分數。\n\n3. 出現推薦後按 [套用補正]。\n\n# 同步值是 DmJudge 專用的數值，與遊戲設定無關，請不要把這個數字填進遊戲。"
+"둘 중 편한 쪽으로 두 판\n\n1. 게임의 FAST/SLOW 가이드를 켜고, 판정 종류와 판정 타이밍이 디맥냥이와 같은지 봐 주세요.\n\n2. [영점 조절하기]를 누르고 둘 중 하나로 쳐요. 점수는 신경 쓰지 마세요.\n· 쉬운 곡 (MX 10 이하): 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치기\n· 어려운 곡: 결과가 70~80%쯤 나오게 개박살 내기 두 판. 90% 이하가 많이 뜰수록 좋아요. 끝까지만 치면 돼요.\n\n3. 추천이 나오면 [보정 적용]을 눌러요.\n\n# 영점은 디맥 인게임 판정이 아니에요! 디맥냥이 눈금만 맞추는 숫자예요. 게임 설정에는 절대 넣지 마세요.": [
+"Two songs, whichever way is easier\n\n1. Turn on the game's FAST/SLOW guide and check that judgement type and judgement time match DmJudge.\n\n2. Press [Sync with game], then pick one way. Don't worry about the score.\n· Easy song (MX 10 or below): play one early and one late on purpose\n· Hard song: play two and absolutely butcher them, ending around 70-80%. The more 90% and below, the better. Just make it to the end.\n\n3. When a recommendation appears, press [Apply offset].\n\n# The sync offset is NOT DJMAX's in-game judgement! It only lines up DmJudge's own ruler. Never enter it in the game's settings.",
+"やりやすいほうで2回\n\n1. ゲームのFAST/SLOW ガイドをオンにして、判定の種類と判定タイミングがDmJudgeと同じか確認してください。\n\n2. [ゲームと合わせる]を押し、どちらかの方法で叩きます。スコアは気にしないでください。\n· 簡単な曲 (MX 10以下): 1回はわざと早く、1回はわざと遅く叩く\n· 難しい曲: リザルトが70〜80%くらいになるようにボロボロに叩くのを2回。90%以下がたくさん出るほど良いです。最後まで叩けば大丈夫です。\n\n3. おすすめが出たら[補正を適用]を押します。\n\n# ズレ補正はDJMAXのゲーム内判定ではありません！ DmJudgeの目盛りを合わせるだけの数字です。ゲームの設定には絶対に入れないでください。",
+"选顺手的方法打两局\n\n1. 打开游戏的 FAST/SLOW 指示，确认判定类型和判定时机与 DmJudge 一致。\n\n2. 按 [与游戏同步]，任选一种方法打。不用在意分数。\n· 简单的歌 (MX 10 以下): 故意打快一局，故意打慢一局\n· 难的歌: 打得稀烂，结算在 70~80% 左右，打两局。90% 及以下出得越多越好。只要打到最后就行。\n\n3. 出现推荐后按 [应用补正]。\n\n# 同步值不是 DJMAX 游戏内的判定！ 它只用来对齐 DmJudge 自己的刻度。千万不要填进游戏设置。",
+"選順手的方法打兩局\n\n1. 開啟遊戲的 FAST/SLOW 指示，確認判定類型和判定時機與 DmJudge 一致。\n\n2. 按 [與遊戲同步]，任選一種方法打。不用在意分數。\n· 簡單的歌 (MX 10 以下): 故意打快一局，故意打慢一局\n· 難的歌: 打得稀爛，結算在 70~80% 左右，打兩局。90% 及以下出得越多越好。只要打到最後就行。\n\n3. 出現推薦後按 [套用補正]。\n\n# 同步值不是 DJMAX 遊戲內的判定！ 它只用來對齊 DmJudge 自己的刻度。千萬不要填進遊戲設定。"
 ],
 "친 곡 목록": [
 "Played songs",
@@ -2045,11 +2039,11 @@
 "初始设置 %s/%s · 下一步: %s",
 "初始設定 %s/%s · 下一步: %s"
 ],
-"영점 조절을 시작해요. 일부러 빠르게 한 판, 늦게 한 판 쳐 주세요. 곡이 끝날 때마다 추천이 떠요": [
-"Syncing started. Play one song early and one late on purpose. A recommendation appears after each song",
-"ズレ合わせを始めます。わざと早く1回、遅く1回叩いてください。曲が終わるたびにおすすめが出ます",
-"开始同步。请故意打快一局、打慢一局。每首歌结束后都会显示推荐",
-"開始同步。請故意打快一局、打慢一局。每首歌結束後都會顯示推薦"
+"영점 조절을 시작해요. 쉬운 곡을 빠르게 한 판, 늦게 한 판 치거나, 어려운 곡을 두 판 개박살 내 주세요. 곡이 끝날 때마다 추천이 떠요": [
+"Syncing started. Play an easy song once early and once late, or butcher two hard songs. A recommendation appears after each song",
+"ズレ合わせを始めます。簡単な曲を早く1回・遅く1回叩くか、難しい曲を2回ボロボロに叩いてください。曲が終わるたびにおすすめが出ます",
+"开始同步。请把简单的歌打快一局、打慢一局，或者把难的歌打烂两局。每首歌结束后都会显示推荐",
+"開始同步。請把簡單的歌打快一局、打慢一局，或者把難的歌打爛兩局。每首歌結束後都會顯示推薦"
 ],
 "아직 적용할 추천이 없어요. 한 판 더 쳐 주세요.": [
 "Nothing to apply yet. Play one more song.",
@@ -2459,11 +2453,11 @@
 "未找到匹配值，因此未应用。请确认判定类型和判定时机与游戏一致。",
 "未找到符合值，因此未套用。請確認判定類型和判定時機與遊戲一致。"
 ],
-"영점 %+.1f이 잘 맞아요 (%d판, 맞는 범위 %+.1f ±%.1f). [끝내기]를 누르면 돼요": [
-"Sync offset %s fits well (%s songs, matching range %s ±%s). Press [Finish]",
-"ズレ補正 %s がよく合っています (%s回、合う範囲 %s ±%s)。[終わる]を押してください",
-"同步值 %s 很吻合 (%s 局，匹配范围 %s ±%s)。按 [完成] 即可",
-"同步值 %s 很吻合 (%s 局，符合範圍 %s ±%s)。按 [完成] 即可"
+"영점 추천이 끝났어요. 영점 %+.1f이 잘 맞아요 (%d판, 맞는 범위 %+.1f ±%.1f). [끝내기]를 누르면 돼요": [
+"Sync recommendation complete. Sync offset %s fits well (%s songs, matching range %s ±%s). Press [Finish]",
+"ズレ補正のおすすめが完了しました。ズレ補正 %s がよく合っています (%s回、合う範囲 %s ±%s)。[終わる]を押してください",
+"同步推荐已完成。同步值 %s 很吻合 (%s 局，匹配范围 %s ±%s)。按 [完成] 即可",
+"同步推薦已完成。同步值 %s 很吻合 (%s 局，符合範圍 %s ±%s)。按 [完成] 即可"
 ],
 "디맥냥이 기록": [
 "DmJudge record",
@@ -3095,11 +3089,11 @@
 "刚才的歌曲是%s模式，不计入%s的同步补正 (要计入请把游戏模式改为%s)",
 "剛才的歌曲是%s模式，不計入%s的同步補正 (要計入請把遊戲模式改為%s)"
 ],
-"영점 조절 중 · 일부러 빠르게 한 판, 늦게 한 판 치고 결과 화면까지 봐 주세요": [
-"Syncing · play one song early and one late on purpose, and stay through the result screen",
-"ズレを合わせ中 · わざと早く1回、遅く1回叩き、リザルト画面まで見てください",
-"正在同步 · 请故意打快一局、打慢一局，并看到结算画面",
-"正在同步 · 請故意打快一局、打慢一局，並看到結算畫面"
+"영점 조절 중 · 쉬운 곡을 빠르게 한 판·늦게 한 판, 또는 어려운 곡 두 판 개박살 내기. 결과 화면까지 봐 주세요": [
+"Syncing · an easy song once early and once late, or butcher two hard songs. Stay through the result screen",
+"ズレを合わせ中 · 簡単な曲を早く1回・遅く1回、または難しい曲を2回ボロボロに。リザルト画面まで見てください",
+"正在同步 · 简单的歌打快一局、打慢一局，或者难的歌打烂两局。请看到结算画面",
+"正在同步 · 簡單的歌打快一局、打慢一局，或者難的歌打爛兩局。請看到結算畫面"
 ],
 "영점 다시 맞추기 (화면이 바뀜)": [
 "Sync again (display changed)",
@@ -3209,7 +3203,7 @@
 "\nFAST 侧和 SLOW 侧的值吻合程度相近，尚未确定。请再打一两局",
 "\nFAST 側和 SLOW 側的值吻合程度相近，尚未確定。請再打一兩局"
 ],
-"범위가 ±%.0f ms 안으로 좁아지면 끝나요": [
+"범위가 ±%.1f ms 안으로 좁아지면 끝나요": [
 "Done when the range narrows to ±%s ms",
 "範囲が±%s ms以内に狭まれば完了です",
 "范围缩小到 ±%s ms 以内即完成",
@@ -3905,11 +3899,11 @@
 "查看是否找对",
 "查看是否找對"
 ],
-"빠르게 한 판, 늦게 한 판": [
-"One song early, one late",
-"早く1回、遅く1回",
-"打快一局，打慢一局",
-"打快一局，打慢一局"
+"두 판 쳐서 게임과 똑같이 맞추기": [
+"Play two songs to match the game",
+"2回叩いてゲームと同じに合わせる",
+"打两局，与游戏完全对齐",
+"打兩局，與遊戲完全對齊"
 ],
 "귀판정을 재고 자동 중점 써 보기": [
 "Measure by ear and try auto center",
@@ -4187,11 +4181,11 @@
 "更换显示器或分辨率时",
 "更換螢幕或解析度時"
 ],
-"[영점 조절하기]를 누르고 빠르게 한 판, 늦게 한 판 치면 추천값이 나와요.": [
-"Press [Sync with game], play one song early and one late, and a recommendation appears.",
-"[ゲームと合わせる]を押して早く1回、遅く1回叩くとおすすめ値が出ます。",
-"按 [与游戏同步]，打快一局、打慢一局，就会出现推荐值。",
-"按 [與遊戲同步]，打快一局、打慢一局，就會出現推薦值。"
+"[영점 조절하기]를 누르고 쉬운 곡을 빠르게 한 판, 늦게 한 판 치거나, 어려운 곡을 두 판 개박살 내면 추천값이 나와요.": [
+"Press [Sync with game], then play an easy song once early and once late, or butcher two hard songs, and a recommendation appears.",
+"[ゲームと合わせる]を押して、簡単な曲を早く1回・遅く1回叩くか、難しい曲を2回ボロボロに叩くとおすすめ値が出ます。",
+"按 [与游戏同步]，把简单的歌打快一局、打慢一局，或者把难的歌打烂两局，就会出现推荐值。",
+"按 [與遊戲同步]，把簡單的歌打快一局、打慢一局，或者把難的歌打爛兩局，就會出現推薦值。"
 ],
 "치는 자리가 바뀐 것 같을 때": [
 "When your timing seems to have changed",
@@ -4625,23 +4619,23 @@
 "FAST/SLOW",
 "FAST/SLOW"
 ],
-"② 두 판 치기": [
-"② Play two songs",
-"② 2回叩く",
-"② 打两局",
-"② 打兩局"
+"② 둘 중 편한 쪽으로 두 판": [
+"② Two songs, whichever way is easier",
+"② やりやすいほうで2回",
+"② 选顺手的方法打两局",
+"② 選順手的方法打兩局"
 ],
-"한 판은 빠르게": [
-"One song early",
-"1回は早く",
-"一局打快",
-"一局打快"
+"쉬운 곡 (%s): 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치기": [
+"Easy song (%s): play one early and one late on purpose",
+"簡単な曲 (%s): 1回はわざと早く、1回はわざと遅く叩く",
+"简单的歌 (%s): 故意打快一局，故意打慢一局",
+"簡單的歌 (%s): 故意打快一局，故意打慢一局"
 ],
-"한 판은 늦게": [
-"One song late",
-"1回は遅く",
-"一局打慢",
-"一局打慢"
+"어려운 곡: 결과가 70~80%쯤 나오게 개박살 내기 두 판. 90% 이하가 많이 뜰수록 좋아요. 끝까지만 치면 돼요.": [
+"Hard song: play two and absolutely butcher them, ending around 70-80%. The more 90% and below, the better. Just make it to the end.",
+"難しい曲: リザルトが70〜80%くらいになるようにボロボロに叩くのを2回。90%以下がたくさん出るほど良いです。最後まで叩けば大丈夫です。",
+"难的歌: 打得稀烂，结算在 70~80% 左右，打两局。90% 及以下出得越多越好。只要打到最后就行。",
+"難的歌: 打得稀爛，結算在 70~80% 左右，打兩局。90% 及以下出得越多越好。只要打到最後就行。"
 ],
 "내 영점": [
 "My sync",
@@ -4685,17 +4679,11 @@
 "全部校准完成。更换显示器或分辨率后再重新校准。",
 "全部校正完成。更換螢幕或解析度後再重新校正。"
 ],
-"[시작하기]를 누르고 빠르게 한 판, 늦게 한 판 쳐 주세요.": [
-"Press [Start], then play one song early and one late.",
-"[始める]を押して、早く1回、遅く1回叩いてください。",
-"请按 [开始]，然后打快一局、打慢一局。",
-"請按 [開始]，然後打快一局、打慢一局。"
-],
-"이제 평소대로 한 판 더 치면 두 판이 서로 맞는지 확인돼요.": [
-"Now play one more song normally to check that the two agree.",
-"次に普段どおりもう1回叩くと、2回分が互いに合うか確認できます。",
-"现在照常再打一局，即可确认两局是否一致。",
-"現在照常再打一局，即可確認兩局是否一致。"
+"[시작하기]를 누르고 두 판 쳐 주세요.": [
+"Press [Start], then play two songs.",
+"[始める]を押して2回叩いてください。",
+"请按 [开始]，然后打两局。",
+"請按 [開始]，然後打兩局。"
 ],
 "나중에 이어서": [
 "Continue later",
@@ -5051,17 +5039,17 @@
 "全部校准完成。现在 DmJudge 和游戏的判断一致了。",
 "全部校正完成。現在 DmJudge 和遊戲的判斷一致了。"
 ],
-"디맥냥이가 게임과 똑같이 보도록 맞춰요. 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치면 돼요. 점수는 신경 쓰지 마세요.": [
-"This makes DmJudge see exactly what the game sees. Play one song early and one late on purpose. Don't worry about the score.",
-"DmJudgeがゲームと同じように見るように合わせます。1回はわざと早く、1回はわざと遅く叩いてください。スコアは気にしないでください。",
-"让 DmJudge 与游戏的判断完全一致。请故意打快一局、打慢一局，不用在意分数。",
-"讓 DmJudge 與遊戲的判斷完全一致。請故意打快一局、打慢一局，不用在意分數。"
+"디맥냥이가 게임과 똑같이 보도록 맞춰요. 아래 둘 중 편한 쪽으로 두 판 쳐요. 한 판 만에 초록색(±3 안)이 되면 바로 넘어가도 돼요. 아직 넓으면 더 쳐요. 점수는 신경 쓰지 마세요.": [
+"This makes DmJudge see exactly what the game sees. Play two songs, whichever way below is easier for you. If it turns green (within ±3) after just one song, you can move on right away. If it's still wide, play more. Don't worry about the score.",
+"DmJudgeがゲームと同じように見るように合わせます。下の2つのうち、やりやすいほうで2回叩いてください。1回で緑(±3以内)になれば、すぐ次へ進んで大丈夫です。まだ広ければ続けて叩きます。スコアは気にしないでください。",
+"让 DmJudge 与游戏的判断完全一致。请从下面两种方法中选顺手的一种，打两局。只打一局就变绿 (±3 以内) 的话，可以直接进入下一步。仍然较宽时请继续打。不用在意分数。",
+"讓 DmJudge 與遊戲的判斷完全一致。請從下面兩種方法中選順手的一種，打兩局。只打一局就變綠 (±3 以內) 的話，可以直接進入下一步。仍然較寬時請繼續打。不用在意分數。"
 ],
-"편하게 칠 수 있는 곡으로 쳐요 (추천: %s). 판마다 결과 화면의 숫자가 다 올라갈 때까지 봐 주세요.": [
-"Use a song you can play comfortably (recommended: %s). Stay on the result screen each time until the numbers stop counting.",
-"楽に叩ける曲で叩きます (おすすめ: %s)。毎回リザルト画面の数字が上がりきるまで見てください。",
-"请选择能轻松打的歌曲 (推荐: %s)。每局都请等结算画面的数字全部显示完。",
-"請選擇能輕鬆打的歌曲 (推薦: %s)。每局都請等結算畫面的數字全部顯示完。"
+"판마다 결과 화면의 숫자가 다 올라갈 때까지 봐 주세요.": [
+"After each song, stay on the result screen until the numbers finish counting up.",
+"毎回、リザルト画面の数字が上がりきるまで見てください。",
+"每局都请等结算画面的数字全部跳完。",
+"每局都請等結算畫面的數字全部跳完。"
 ],
 "게임의 판정 종류를 %s으로 되돌린 다음 눌러 주세요. 계속 지금 판정으로 칠 거면 그냥 넘어가도 돼요.": [
 "Set the game's judgement type back to %s, then press this. If you'll keep the current judgement, you can just move on.",
@@ -5099,11 +5087,11 @@
 "同步值 %s",
 "同步值 %s"
 ],
-"일부러 빠르게 한 판, 늦게 한 판 쳐 주세요.": [
-"Play one song early and one late on purpose.",
-"わざと早く1回、遅く1回叩いてください。",
-"请故意打快一局、打慢一局。",
-"請故意打快一局、打慢一局。"
+"쉬운 곡을 빠르게 한 판, 늦게 한 판 치거나, 어려운 곡을 두 판 개박살 내 주세요.": [
+"Play an easy song once early and once late, or butcher two hard songs.",
+"簡単な曲を早く1回・遅く1回叩くか、難しい曲を2回ボロボロに叩いてください。",
+"请把简单的歌打快一局、打慢一局，或者把难的歌打得稀烂两局。",
+"請把簡單的歌打快一局、打慢一局，或者把難的歌打得稀爛兩局。"
 ],
 "맞는 값을 못 찾았어요. 게임의 판정 종류와 판정 타이밍을 디맥냥이에도 똑같이 넣었는지 봐 주세요.": [
 "No matching value was found. Check that the game's judgement type and judgement time are the same in DmJudge.",
@@ -5111,11 +5099,11 @@
 "未找到匹配值。请确认游戏的判定类型和判定时机在 DmJudge 中也相同。",
 "未找到符合值。請確認遊戲的判定類型和判定時機在 DmJudge 中也相同。"
 ],
-"추천 %+.1f을 넣어 뒀어요 (맞는 범위 ±%.1f). %s ±2.0 안으로 들어오면 끝이고, 이 화면을 닫고 쳐도 위쪽 막대가 알려 드려요.": [
-"Recommended %s is already entered (matching range ±%s). %s It's done within ±2.0; you can close this and play, the bar at the top will tell you.",
-"おすすめ %s を入れておきました (合う範囲 ±%s)。%s ±2.0以内に入れば完了で、この画面を閉じて叩いても上のバーがお知らせします。",
-"已填入推荐值 %s (匹配范围 ±%s)。%s 进入 ±2.0 以内即完成，关闭此画面继续打，上方的提示条也会告诉你。",
-"已填入推薦值 %s (符合範圍 ±%s)。%s 進入 ±2.0 以內即完成，關閉此畫面繼續打，上方的提示條也會告訴你。"
+"추천 %+.1f을 넣어 뒀어요 (맞는 범위 ±%.1f). %s": [
+"Recommended %s is already entered (matching range ±%s). %s",
+"おすすめ %s を入れておきました (合う範囲 ±%s)。%s",
+"已填入推荐值 %s (匹配范围 ±%s)。%s",
+"已填入推薦值 %s (符合範圍 ±%s)。%s"
 ],
 "소리부터 맞추고, 그다음 판정 타이밍을 맞춰요. 다 해서 두세 판이면 돼요.": [
 "First match the sound, then the judgement time. Two or three songs in total.",
@@ -5327,11 +5315,11 @@
 "已收集 %s 局",
 "已收集 %s 局"
 ],
-"이제 일부러 %s 한 판 쳐 주세요.": [
-"Now play one song %s on purpose.",
-"次はわざと%s1回叩いてください。",
-"现在请故意打%s一局。",
-"現在請故意打%s一局。"
+"이제 일부러 %s 한 판 치거나, 어려운 곡을 한 판 더 개박살 내 주세요.": [
+"Now play one song %s on purpose, or butcher one more hard song.",
+"次はわざと%s1回叩くか、難しい曲をもう1回ボロボロに叩いてください。",
+"现在请故意打%s一局，或者把难的歌再打烂一局。",
+"現在請故意打%s一局，或者把難的歌再打爛一局。"
 ],
 "아직 계산할 노트가 모자라요. ": [
 "Not enough notes to calculate yet. ",
@@ -5602,12 +5590,6 @@
 "別の",
 "其他",
 "其他"
-],
-"충분히 정확해졌어요. [%+.1f로 맞추기]를 누르면 끝이에요.": [
-"Precise enough. Press [Set to %s] to finish.",
-"十分に正確になりました。[%s に合わせる]を押せば完了です。",
-"已足够准确。按 [设为 %s] 即完成。",
-"已足夠準確。按 [設為 %s] 即完成。"
 ],
 "추천은 %+.1f이에요 (맞는 범위 ±%.1f). %s%s": [
 "Recommended: %s (matching range ±%s). %s%s",
@@ -6629,11 +6611,23 @@
 "如何同步",
 "如何同步"
 ],
-"영점은 게임 설정과 관계없는 디맥냥이 전용 값이에요. 게임에 넣지 마세요.": [
-"The sync offset is for DmJudge only. It has nothing to do with the game's settings, so don't enter this number in the game.",
-"ズレ補正はDmJudge専用の値です。ゲームの設定とは関係ないので、この数字をゲームに入れないでください。",
-"同步值是 DmJudge 专用的数值，与游戏设置无关，请不要把这个数字填进游戏。",
-"同步值是 DmJudge 專用的數值，與遊戲設定無關，請不要把這個數字填進遊戲。"
+"영점은 디맥 인게임 판정이 아니에요!": [
+"The sync offset is NOT DJMAX's in-game judgement!",
+"ズレ補正はDJMAXのゲーム内判定ではありません！",
+"同步值不是 DJMAX 游戏内的判定！",
+"同步值不是 DJMAX 遊戲內的判定！"
+],
+"디맥냥이 눈금만 맞추는 숫자예요. 게임 설정에는 절대 넣지 마세요.": [
+"It only lines up DmJudge's own ruler. Never enter it in the game's settings.",
+"DmJudgeの目盛りを合わせるだけの数字です。ゲームの設定には絶対に入れないでください。",
+"它只用来对齐 DmJudge 自己的刻度。千万不要填进游戏设置。",
+"它只用來對齊 DmJudge 自己的刻度。千萬不要填進遊戲設定。"
+],
+"디맥냥이 전용 숫자 (게임 판정 아님)": [
+"DmJudge only (not the game's judgement)",
+"DmJudge専用の数字 (ゲームの判定ではありません)",
+"DmJudge 专用数值 (不是游戏判定)",
+"DmJudge 專用數值 (不是遊戲判定)"
 ],
 "게임의 FAST/SLOW 가이드를 반드시 켜고, 출력 내용은 TEXT로 두세요. 눈금이 아니라 FAST/SLOW 글자가 떠야 디맥냥이가 읽어요.": [
 "Be sure to turn on the game's FAST/SLOW guide and set its output to TEXT. DmJudge reads the words FAST/SLOW, not the gauge.",
@@ -7649,17 +7643,11 @@
 "每秒捕获次数",
 "每秒擷取次數"
 ],
-"18 (권장하지 않음)": [
-"18 (not recommended)",
-"18 (非推奨)",
-"18 (不推荐)",
-"18 (不建議)"
-],
-"1초에 게임 화면을 몇 번 읽을지 골라요. 줄이면 PC 부담이 줄지만 노트를 더 놓쳐요. 게임이 끊길 때만 낮춰 보세요.\n\n144: 나오는 화면을 모두 읽어요. 가장 정확해요.\n\n72: 화면 읽는 CPU를 약 40% 덜 써요. 놓치는 노트 0.8% → 1.4%\n\n36: 화면 읽는 CPU를 약 55% 덜 써요. 놓치는 노트 0.8% → 2.6%\n\n18 (권장하지 않음): 화면 읽는 CPU를 약 65% 덜 써요. 놓치는 노트 0.8% → 4.8%. 동그란 노트는 끊기지 않아도 10개 중 1개쯤 놓치고, 9배속보다 빠르면 하나도 못 읽을 수 있어요.\n\n144와 견준 값이에요. 놓치는 노트는 화면이 자주 끊기는 상황을 흉내 내어 쟀어요. PC마다 달라요.": [
-"Choose how many times per second DmJudge reads the game screen. Lower values are lighter on your PC but miss more notes. Lower it only if the game stutters.\n\n144: Reads every frame shown. Most accurate.\n\n72: Uses about 40% less CPU for screen reading. Missed notes 0.8% → 1.4%\n\n36: Uses about 55% less CPU for screen reading. Missed notes 0.8% → 2.6%\n\n18 (not recommended): Uses about 65% less CPU for screen reading. Missed notes 0.8% → 4.8%. Misses about 1 in 10 round notes even without stutter, and may read no notes at all above note speed 9.\n\nCompared with 144. Missed notes were measured in a simulation with frequent stutter. Results vary by PC.",
-"ゲーム画面を1秒に何回読み取るかを選びます。減らすとPCの負担は軽くなりますが、ノーツの見落としが増えます。ゲームがカクつくときだけ下げてみてください。\n\n144: 表示される画面をすべて読み取ります。最も正確です。\n\n72: 画面の読み取りに使うCPUが約40%減ります。ノーツの見落とし 0.8% → 1.4%\n\n36: 画面の読み取りに使うCPUが約55%減ります。ノーツの見落とし 0.8% → 2.6%\n\n18 (非推奨): 画面の読み取りに使うCPUが約65%減ります。ノーツの見落とし 0.8% → 4.8%。丸いノーツはカクつかなくても10個に1個ほど見落とし、ノーツ速度が9を超えるとまったく読み取れないことがあります。\n\n144と比べた値です。見落としは、画面が頻繁にカクつく状況を再現して測りました。PCによって変わります。",
-"选择每秒读取几次游戏画面。次数越少，电脑负担越轻，但漏读的音符会增多。只在游戏卡顿时才调低。\n\n144: 读取显示的每一帧。最准确。\n\n72: 读取画面所用的 CPU 减少约 40%。漏读音符 0.8% → 1.4%\n\n36: 读取画面所用的 CPU 减少约 55%。漏读音符 0.8% → 2.6%\n\n18 (不推荐): 读取画面所用的 CPU 减少约 65%。漏读音符 0.8% → 4.8%。圆形音符即使不卡顿，也大约每 10 个漏读 1 个；流速超过 9 时可能完全读不到音符。\n\n以上是与 144 相比的数值。漏读率是在模拟画面频繁卡顿的情况下测得的。因电脑而异。",
-"選擇每秒讀取幾次遊戲畫面。次數越少，電腦負擔越輕，但漏讀的音符會增多。只在遊戲卡頓時才調低。\n\n144: 讀取顯示的每一幀。最準確。\n\n72: 讀取畫面所用的 CPU 減少約 40%。漏讀音符 0.8% → 1.4%\n\n36: 讀取畫面所用的 CPU 減少約 55%。漏讀音符 0.8% → 2.6%\n\n18 (不建議): 讀取畫面所用的 CPU 減少約 65%。漏讀音符 0.8% → 4.8%。圓形音符即使不卡頓，也大約每 10 個漏讀 1 個；流速超過 9 時可能完全讀不到音符。\n\n以上是與 144 相比的數值。漏讀率是在模擬畫面頻繁卡頓的情況下測得的。因電腦而異。"
+"1초에 게임 화면을 몇 번 읽을지 골라요. 줄이면 PC 부담이 줄지만 노트를 더 놓쳐요. 게임이 끊길 때만 낮춰 보세요.\n\n144: 1초에 144번까지 읽어요. 가장 정확해요.\n\n72: 화면 읽는 CPU를 약 40% 덜 써요. 놓치는 노트 0.3% → 0.5%\n\n36: 화면 읽는 CPU를 약 65% 덜 써요. 놓치는 노트 0.3% → 0.8%\n\n144와 견준 값이에요. 놓치는 노트는 화면이 자주 끊기는 상황을 흉내 내어 쟀어요. PC마다 달라요.": [
+"Choose how many times per second DmJudge reads the game screen. Lower values are lighter on your PC but miss more notes. Lower it only if the game stutters.\n\n144: Reads up to 144 times per second. Most accurate.\n\n72: Uses about 40% less CPU for screen reading. Missed notes 0.3% → 0.5%\n\n36: Uses about 65% less CPU for screen reading. Missed notes 0.3% → 0.8%\n\nCompared with 144. Missed notes were measured in a simulation with frequent stutter. Results vary by PC.",
+"ゲーム画面を1秒に何回読み取るかを選びます。減らすとPCの負担は軽くなりますが、ノーツの見落としが増えます。ゲームがカクつくときだけ下げてみてください。\n\n144: 1秒に144回まで読み取ります。最も正確です。\n\n72: 画面の読み取りに使うCPUが約40%減ります。ノーツの見落とし 0.3% → 0.5%\n\n36: 画面の読み取りに使うCPUが約65%減ります。ノーツの見落とし 0.3% → 0.8%\n\n144と比べた値です。見落としは、画面が頻繁にカクつく状況を再現して測りました。PCによって変わります。",
+"选择每秒读取几次游戏画面。次数越少，电脑负担越轻，但漏读的音符会增多。只在游戏卡顿时才调低。\n\n144: 每秒最多读取 144 次。最准确。\n\n72: 读取画面所用的 CPU 减少约 40%。漏读音符 0.3% → 0.5%\n\n36: 读取画面所用的 CPU 减少约 65%。漏读音符 0.3% → 0.8%\n\n以上是与 144 相比的数值。漏读率是在模拟画面频繁卡顿的情况下测得的。因电脑而异。",
+"選擇每秒讀取幾次遊戲畫面。次數越少，電腦負擔越輕，但漏讀的音符會增多。只在遊戲卡頓時才調低。\n\n144: 每秒最多讀取 144 次。最準確。\n\n72: 讀取畫面所用的 CPU 減少約 40%。漏讀音符 0.3% → 0.5%\n\n36: 讀取畫面所用的 CPU 減少約 65%。漏讀音符 0.3% → 0.8%\n\n以上是與 144 相比的數值。漏讀率是在模擬畫面頻繁卡頓的情況下測得的。因電腦而異。"
 ],
 "곡 이름 %d개를 받았어요.": [
 "Downloaded %s song titles.",
@@ -7822,5 +7810,185 @@
 "プレイ済み",
 "打过",
 "打過"
+],
+"영점 ±3 안": [
+"Sync within ±3",
+"ズレ補正 ±3以内",
+"同步值 ±3 以内",
+"同步值 ±3 以內"
+],
+"한 판 치면 확인해요": [
+"Checked after one song",
+"1回叩くと確認します",
+"打一局后确认",
+"打一局後確認"
+],
+"지금 ±%.1f. 들어왔어요.": [
+"Now ±%s. It's within range.",
+"今 ±%s。範囲に入りました。",
+"当前 ±%s，已进入范围。",
+"目前 ±%s，已進入範圍。"
+],
+"지금 ±%.1f. 더 쳐 주세요.": [
+"Now ±%s. Play more.",
+"今 ±%s。もう少し叩いてください。",
+"当前 ±%s，请继续打。",
+"目前 ±%s，請繼續打。"
+],
+"영점 %+.1f ±%.1f": [
+"Sync %s ±%s",
+"ズレ補正 %s ±%s",
+"同步值 %s ±%s",
+"同步值 %s ±%s"
+],
+"추천 영점은 %+.1f이에요 (±%.1f). [다음]을 누르면 이 값으로 맞추고 넘어가요. 그 뒤에 친 판도 계속 모아서, 더 정확해지면 알려 드려요.": [
+"Recommended sync offset: %s (±%s). Press [Next] to set it and move on. Songs you play after that still count, and we'll tell you when it gets more precise.",
+"おすすめのズレ補正は %s です (±%s)。[次へ]を押すとこの値に合わせて進みます。その後に叩いた分も集計を続け、より正確になったらお知らせします。",
+"推荐同步值为 %s (±%s)。按 [下一步] 即设为此值并继续。之后打的歌曲也会继续计入，更准确时会通知你。",
+"推薦同步值為 %s (±%s)。按 [下一步] 即設為此值並繼續。之後打的歌曲也會繼續計入，更準確時會通知你。"
+],
+"추천 영점은 %+.1f ms(±%.1f)이에요": [
+"Recommended sync offset: %s ms (±%s)",
+"おすすめのズレ補正は %s ms (±%s) です",
+"推荐同步值为 %s ms (±%s)",
+"推薦同步值為 %s ms (±%s)"
+],
+"\n지금 영점과 같아요. [끝내기]를 누르면 돼요": [
+"\nSame as your current offset. Press [Finish]",
+"\n今の値と同じです。[終わる]を押してください",
+"\n与当前同步值相同，按 [完成] 即可",
+"\n與目前同步值相同，按 [完成] 即可"
+],
+"\n지금은 %+.1f이에요. [보정 적용]을 누르면 추천값으로 바뀌고 끝나요": [
+"\nCurrent: %s. Press [Apply offset] to switch to it and finish",
+"\n今は %s です。[補正を適用]を押すとおすすめ値に変わり、完了します",
+"\n当前为 %s。按 [应用补正] 即改为推荐值并完成",
+"\n目前為 %s。按 [套用補正] 即改為推薦值並完成"
+],
+"# 영점은 디맥 인게임 판정이 아니에요! 디맥냥이 눈금만 맞추는 숫자예요. 게임 설정에는 절대 넣지 마세요.\n\n영점 = 디제이맥스와 디맥냥이 사이의 오차를 맞추는 값이에요. 게임에는 없는 값이고, 게임의 [판정 타이밍] 설정과는 달라요 (판정 타이밍은 게임 설정 화면 값을 그대로 넣어요).\n\n[영점 조절하기]를 누르고 치면, 곡이 끝나 결과 화면이 나올 때마다 추천이 갱신돼요. 맞는 범위가 ±1.5 ms 안으로 좁아지면 끝이에요. 영점은 [보정 적용]이나 튜토리얼의 [다음]을 눌러야만 바뀌어요.\n\n한 노트로 방향 보기 (디맥냥이를 게임에 맞춰요)\n· 게임 100%(PERFECT)인데 디맥냥이 +43 ms(FAST) → 디맥냥이가 빠르게 재는 것 → 영점 올리기(+)\n· 게임 100%인데 디맥냥이 −43 ms(SLOW) → 느리게 재는 것 → 영점 내리기(−)\n· 게임 FAST인데 디맥냥이 0 근처 → 내리기(−),  게임 SLOW인데 0 근처 → 올리기(+)\n\n주의: 비교 기준은 게임의 100% 범위(노멀 ±41.67 / 하드 ±20.83)예요. 디맥냥이의 FAST/SLOW는 내가 정한 FAST/SLOW 범위 기준이라, 그 범위가 더 좁으면 게임 100%여도 FAST로 뜨는 게 정상이에요. 얼마나 바꿀지는 한 노트로는 몰라요 (위 예라면 적어도 +1.3 ms). 정확한 값은 [영점 조절하기]로.\n\n빨리 맞추려면: 게임 FAST/SLOW 가이드를 켜고 두 판 치세요. 쉬운 곡(MX 10 이하)을 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치거나, 어려운 곡을 결과가 70~80%쯤 나오게 두 판 개박살 내면 돼요. 판정 종류와 판정 타이밍은 게임과 디맥냥이에 똑같이 넣어야 해요. 맞추는 동안 친 판은 판정 타이밍 추천에 안 넣어요.\n\n모니터·주사율·해상도·창 모드를 바꾸면 다시 맞춰 주세요. 배속이나 버튼, 키보드를 바꾼 것은 괜찮아요.": [
+"# The sync offset is NOT DJMAX's in-game judgement! It only lines up DmJudge's own ruler. Never enter it in the game's settings.\n\nThe sync offset lines up DJMAX and DmJudge. It does not exist in the game, and it is not the game's [Judgement Time] setting (for that, copy the number from the game's settings screen as is).\n\nPress [Sync with game] and play. The recommendation updates every time a song ends and the result screen appears. You are done once the matching range narrows to within ±1.5 ms. The offset only changes when you press [Apply offset], or [Next] in the tutorial.\n\nReading the direction from one note (you are matching DmJudge to the game)\n· Game says 100% (PERFECT) but DmJudge shows +43 ms (FAST) → DmJudge measures early → raise the offset (+)\n· Game says 100% but DmJudge shows −43 ms (SLOW) → it measures late → lower the offset (−)\n· Game says FAST but DmJudge is near 0 → lower (−); game says SLOW but it is near 0 → raise (+)\n\nNote: compare against the game's 100% range (Normal ±41.67 / Hard ±20.83). DmJudge's FAST/SLOW uses the FAST/SLOW range you chose, so if that is narrower, seeing FAST on a game 100% is normal. One note cannot tell you how much to change (in the example above, at least +1.3 ms). Use [Sync with game] for the exact value.\n\nTo finish quickly: turn on the game's FAST/SLOW guide and play two songs. Either play an easy song (MX 10 or below) once early and once late on purpose, or butcher two hard songs so they end around 70-80%. Judgement type and judgement time must be the same in the game and in DmJudge. Songs played while syncing are not used for the judgement time recommendation.\n\nSync again if you change monitor, refresh rate, resolution or window mode. Changing note speed, buttons or keyboard is fine.",
+"# ズレ補正はDJMAXのゲーム内判定ではありません！ DmJudgeの目盛りを合わせるだけの数字です。ゲームの設定には絶対に入れないでください。\n\nズレ補正は、DJMAXとDmJudgeのずれを合わせる値です。ゲームにはない値で、ゲームの[判定タイミング]設定とは別物です (判定タイミングはゲーム設定画面の値をそのまま入れます)。\n\n[ゲームと合わせる]を押してプレイすると、曲が終わりリザルト画面が出るたびにおすすめが更新されます。合う範囲が±1.5 ms以内に狭まれば完了です。ズレ補正は[補正を適用]かチュートリアルの[次へ]を押したときだけ変わります。\n\n1ノーツで方向を見る (DmJudgeをゲームに合わせます)\n· ゲーム100%(PERFECT)なのにDmJudgeが+43 ms(FAST) → DmJudgeが早く測っている → ズレ補正を上げる(+)\n· ゲーム100%なのにDmJudgeが−43 ms(SLOW) → 遅く測っている → ズレ補正を下げる(−)\n· ゲームFASTなのにDmJudgeが0付近 → 下げる(−)、ゲームSLOWなのに0付近 → 上げる(+)\n\n注意: 比べる基準はゲームの100%範囲(ノーマル±41.67 / ハード±20.83)です。DmJudgeのFAST/SLOWは自分で決めたFAST/SLOW範囲が基準なので、それが狭ければゲーム100%でもFASTと出るのは正常です。どれだけ変えるかは1ノーツでは分かりません (上の例なら少なくとも+1.3 ms)。正確な値は[ゲームと合わせる]で。\n\n早く合わせるには: ゲームのFAST/SLOW ガイドをオンにして、2回プレイします。簡単な曲(MX 10以下)を1回はわざと早く、1回はわざと遅く叩くか、難しい曲をリザルトが70〜80%くらいになるように2回ボロボロに叩いてください。判定の種類と判定タイミングはゲームとDmJudgeで同じにします。合わせている間のプレイは判定タイミングのおすすめには使いません。\n\nモニター・リフレッシュレート・解像度・ウィンドウモードを変えたら合わせ直してください。ノーツ速度やボタン、キーボードの変更なら大丈夫です。",
+"# 同步值不是 DJMAX 游戏内的判定！ 它只用来对齐 DmJudge 自己的刻度。千万不要填进游戏设置。\n\n同步值是用来对齐 DJMAX 与 DmJudge 之间误差的数值。游戏里没有这个值，也不同于游戏的 [判定时机] 设置 (判定时机请照抄游戏设置画面的数字)。\n\n按 [与游戏同步] 后开始打歌，每次歌曲结束并出现结算画面时推荐值都会更新。匹配范围缩小到 ±1.5 ms 以内就完成了。只有按下 [应用补正] 或教程的 [下一步] 时同步值才会改变。\n\n用一个音符判断方向 (让 DmJudge 对齐游戏)\n· 游戏 100%(PERFECT) 但 DmJudge 显示 +43 ms(FAST) → DmJudge 测得偏快 → 调高同步值(+)\n· 游戏 100% 但 DmJudge 显示 −43 ms(SLOW) → 测得偏慢 → 调低同步值(−)\n· 游戏 FAST 但 DmJudge 接近 0 → 调低(−)；游戏 SLOW 但接近 0 → 调高(+)\n\n注意: 比较基准是游戏的 100% 范围 (普通 ±41.67 / 困难 ±20.83)。DmJudge 的 FAST/SLOW 以你设定的 FAST/SLOW 范围为准，如果更窄，游戏 100% 时显示 FAST 也是正常的。一个音符无法判断要改多少 (上例至少 +1.3 ms)。准确数值请用 [与游戏同步]。\n\n想快速完成: 打开游戏的 FAST/SLOW 指示，打两局。可以把简单的歌 (MX 10 以下) 故意打快一局、打慢一局，也可以把难的歌打烂两局，结算在 70~80% 左右。判定类型和判定时机在游戏与 DmJudge 中必须一致。校准期间打的歌曲不计入判定时机推荐。\n\n更换显示器、刷新率、分辨率或窗口模式后请重新校准。更改流速、按键数或键盘则不需要。",
+"# 同步值不是 DJMAX 遊戲內的判定！ 它只用來對齊 DmJudge 自己的刻度。千萬不要填進遊戲設定。\n\n同步值是用來對齊 DJMAX 與 DmJudge 之間誤差的數值。遊戲裡沒有這個值，也不同於遊戲的 [判定時機] 設定 (判定時機請照抄遊戲設定畫面的數字)。\n\n按 [與遊戲同步] 後開始打歌，每次歌曲結束並出現結算畫面時推薦值都會更新。符合範圍縮小到 ±1.5 ms 以內就完成了。只有按下 [套用補正] 或教學的 [下一步] 時同步值才會改變。\n\n用一個音符判斷方向 (讓 DmJudge 對齊遊戲)\n· 遊戲 100%(PERFECT) 但 DmJudge 顯示 +43 ms(FAST) → DmJudge 測得偏快 → 調高同步值(+)\n· 遊戲 100% 但 DmJudge 顯示 −43 ms(SLOW) → 測得偏慢 → 調低同步值(−)\n· 遊戲 FAST 但 DmJudge 接近 0 → 調低(−)；遊戲 SLOW 但接近 0 → 調高(+)\n\n注意: 比較基準是遊戲的 100% 範圍 (普通 ±41.67 / 困難 ±20.83)。DmJudge 的 FAST/SLOW 以你設定的 FAST/SLOW 範圍為準，如果更窄，遊戲 100% 時顯示 FAST 也是正常的。一個音符無法判斷要改多少 (上例至少 +1.3 ms)。準確數值請用 [與遊戲同步]。\n\n想快速完成: 開啟遊戲的 FAST/SLOW 指示，打兩局。可以把簡單的歌 (MX 10 以下) 故意打快一局、打慢一局，也可以把難的歌打爛兩局，結算在 70~80% 左右。判定類型和判定時機在遊戲與 DmJudge 中必須一致。校正期間打的歌曲不計入判定時機推薦。\n\n更換螢幕、更新率、解析度或視窗模式後請重新校正。變更流速、按鍵數或鍵盤則不需要。"
+],
+"한 판 더 쳐 주세요. 절반은 빠르게 절반은 늦게 치거나, 어려운 곡을 한 번 더 개박살 내면 돼요. 먼저 넘어가려면 [나중에 이어서]를 누르세요. 그 뒤에 친 판도 계속 모여요.": [
+"Play one more song. Play one half early and the other late, or butcher a hard song again. To move on first, press [Continue later]; songs you play after that still count.",
+"もう1回叩いてください。半分は早く半分は遅く叩くか、難しい曲をもう一度ボロボロに叩けば大丈夫です。先に進むには[あとで続ける]を押してください。その後に叩いた分も引き続き集計されます。",
+"请再打一局。可以一半打快、一半打慢，也可以把难的歌再打烂一次。想先进入下一步请按 [以后继续]，之后打的歌曲也会继续计入。",
+"請再打一局。可以一半打快、一半打慢，也可以把難的歌再打爛一次。想先進入下一步請按 [以後繼續]，之後打的歌曲也會繼續計入。"
+],
+"새 버전을 확인하지 못했어요": [
+"Couldn't check for updates",
+"新しいバージョンを確認できませんでした",
+"无法检查新版本",
+"無法檢查新版本"
+],
+"까닭: 인증서를 확인하지 못했어요": [
+"Reason: certificate couldn't be verified",
+"原因: 証明書を確認できませんでした",
+"原因：无法验证证书",
+"原因：無法驗證憑證"
+],
+"까닭: 응답이 너무 늦어요": [
+"Reason: the response took too long",
+"原因: 応答が遅すぎます",
+"原因：响应超时",
+"原因：回應逾時"
+],
+"까닭: 받은 파일이 깨졌어요": [
+"Reason: the downloaded file is damaged",
+"原因: ダウンロードしたファイルが壊れています",
+"原因：下载的文件已损坏",
+"原因：下載的檔案已損壞"
+],
+"까닭: 새 버전을 시험하는 데 너무 오래 걸렸어요": [
+"Reason: testing the new version took too long",
+"原因: 新しいバージョンのテストに時間がかかりすぎました",
+"原因：测试新版本耗时过长",
+"原因：測試新版本耗時過長"
+],
+"까닭: 파일을 쓰지 못했어요 (%s)": [
+"Reason: couldn't write a file (%s)",
+"原因: ファイルを書き込めませんでした (%s)",
+"原因：无法写入文件 (%s)",
+"原因：無法寫入檔案 (%s)"
+],
+"까닭: %s": [
+"Reason: %s",
+"原因: %s",
+"原因：%s",
+"原因：%s"
+],
+"까닭: 인터넷 주소를 찾지 못했어요": [
+"Reason: the internet address couldn't be found",
+"原因: インターネットのアドレスが見つかりませんでした",
+"原因：找不到网络地址",
+"原因：找不到網路位址"
+],
+"까닭: 중간에 연결이 끊겼어요": [
+"Reason: the connection dropped midway",
+"原因: 途中で接続が切れました",
+"原因：连接中途断开",
+"原因：連線中途中斷"
+],
+"까닭: 서버에 연결하지 못했어요": [
+"Reason: couldn't connect to the server",
+"原因: サーバーに接続できませんでした",
+"原因：无法连接服务器",
+"原因：無法連線伺服器"
+],
+"까닭: 서버가 오류 %d번을 보냈어요": [
+"Reason: the server returned error %s",
+"原因: サーバーがエラー %s を返しました",
+"原因：服务器返回错误 %s",
+"原因：伺服器傳回錯誤 %s"
+],
+"까닭: 사진 받는 곳이 받지 않았어요": [
+"Reason: the picture wasn't accepted",
+"原因: 写真が受け付けられませんでした",
+"原因：图片未被接收",
+"原因：圖片未被接收"
+],
+"까닭: 의견 받는 곳이 닫혀 있어요": [
+"Reason: feedback is closed right now",
+"原因: 現在ご意見を受け付けていません",
+"原因：目前未开放接收意见",
+"原因：目前未開放接收意見"
+],
+"디맥냥이에 남은 오류 기록이 있어요. 같이 보내면 원인을 훨씬 빨리 찾을 수 있어요.": [
+"DmJudge has an error log. Sending it too makes the cause much faster to find.",
+"DmJudgeにエラー記録が残っています。一緒に送ると原因をずっと早く見つけられます。",
+"DmJudge 中有错误记录。一并发送能更快找到原因。",
+"DmJudge 中有錯誤記錄。一併傳送能更快找到原因。"
+],
+"같이 보내기": [
+"Send both",
+"一緒に送る",
+"一并发送",
+"一併傳送"
+],
+"글만 보내기": [
+"Message only",
+"文章だけ送る",
+"仅发送文字",
+"僅傳送文字"
+],
+"FAST 글자": [
+"FAST text",
+"FASTの文字",
+"FAST 文字",
+"FAST 文字"
+],
+"SLOW 글자": [
+"SLOW text",
+"SLOWの文字",
+"SLOW 文字",
+"SLOW 文字"
+],
+"이만하면 충분해요": [
+"This is enough",
+"これで十分です",
+"这样就够了",
+"這樣就夠了"
 ]
 }

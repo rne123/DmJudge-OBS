@@ -35,20 +35,38 @@ def pack(im):
         im = im.resize((max(1, im.width // 2), max(1, im.height // 2)), Image.LANCZOS)      # 그래도 크면 절반으로
 
 
+def _post(u, data, ctype, timeout):
+    """보내고 (마지막 주소, 받은 내용). 인증서를 못 찾은 것은 아직 아무것도 안 보낸 때라 윈도우 curl로 한 번 더.
+    다른 실패는 이미 갔을 수도 있어서 저절로 다시 보내지 않음 (같은 글이 두 번 가지 않게)"""
+    import http.client
+    import ssl
+    import urllib.error
+    import urllib.request
+    from . import update as U
+    try:
+        with urllib.request.urlopen(urllib.request.Request(u, data, {"User-Agent": "DmJudge", "Content-Type": ctype}), timeout=timeout) as r:
+            return (r.geturl() if r.status == 200 else ""), r.read(4000)
+    except urllib.error.URLError as e:
+        if not isinstance(e.reason, ssl.SSLCertVerificationError):
+            raise
+    except http.client.HTTPException as e:
+        raise U.Cut(U.W_CUT, type(e).__name__)
+    b, _, end = U._curl(u, 2_000_000, data=data, ctype=ctype).rpartition(b"\n")
+    return end.decode("ascii", "replace"), b[:4000]
+
+
 def send_pic(jpg):
     """사진을 보내고 만든 사람만 열 수 있는 드라이브 주소를 받음. 안 되면 OSError"""
     import base64
     import json
-    import urllib.request
-    q = urllib.request.Request(PIC_URL, json.dumps({"pic": base64.b64encode(jpg).decode("ascii")}).encode("ascii"),
-                               {"User-Agent": "DmJudge", "Content-Type": "application/json"})
-    with urllib.request.urlopen(q, timeout=60) as r:
-        try:
-            u = json.loads(r.read(4000).decode("utf-8")).get("url", "")
-        except (ValueError, AttributeError):
-            u = ""
+    from .update import Cut
+    b = _post(PIC_URL, json.dumps({"pic": base64.b64encode(jpg).decode("ascii")}).encode("ascii"), "application/json", 60)[1]
+    try:
+        u = json.loads(b.decode("utf-8")).get("url", "")
+    except (ValueError, AttributeError):
+        u = ""
     if not isinstance(u, str) or not u.startswith("https://drive.google.com/"):
-        raise OSError("사진 받는 곳이 받지 않음")
+        raise Cut("까닭: 사진 받는 곳이 받지 않았어요")
     return u
 
 
@@ -71,16 +89,27 @@ def error_log():
     return t[i + 1:] if i >= 0 else t
 
 
+def fresh_log():
+    """지금 버전에서 난 오류가 기록에 있는지 (이미 고친 옛 버전의 오류뿐이면 같이 보낼지 묻지 않음)"""
+    import re
+    return bool(re.search(r"^\[2[^\n]*" + re.escape("· " + version()), error_log(), re.M))
+
+
+def _ok(s):
+    """반쪽만 남은 이모지 때문에 보내기가 멈추지 않게"""
+    return s.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def body(text, who="", pic="", log="", limit=MAX):
     """보낼 내용 전부 (이것 말고는 아무것도 안 보냄). pic = 먼저 보낸 사진의 주소, log = [오류 기록도 같이 보내기]를 켰을 때만"""
-    return {ENTRY["text"]: text.strip()[:limit] + ("\n\n[사진] " + pic if pic else "") + ("\n\n[오류 기록]\n" + log if log else ""), ENTRY["who"]: who.strip()[:100], ENTRY["ver"]: version()}
+    return {ENTRY["text"]: _ok(text.strip()[:limit]) + ("\n\n[사진] " + pic if pic else "") + ("\n\n[오류 기록]\n" + log if log else ""), ENTRY["who"]: _ok(who.strip()[:100]), ENTRY["ver"]: version()}
 
 
 def send(text, who="", pic="", log="", limit=MAX):
     """보내고 구글이 받았는지 확인. 안 되면 OSError"""
     import urllib.parse
-    import urllib.request
-    q = urllib.request.Request(url(), urllib.parse.urlencode(body(text, who, pic, log, limit)).encode("ascii"), {"User-Agent": "DmJudge"})
-    with urllib.request.urlopen(q, timeout=15) as r:              # 칸이 안 맞으면 400 → HTTPError(OSError)
-        if r.status != 200 or "formResponse" not in r.geturl():   # 폼을 닫아 두면 closedform, 로그인을 요구하면 다른 주소로 감
-            raise OSError("의견 받는 곳이 닫혀 있음")
+    from .update import Cut
+    b = urllib.parse.urlencode(body(text, who, pic, log, limit)).encode("ascii")
+    u = _post(url(), b, "application/x-www-form-urlencoded", 15)[0]      # 칸이 안 맞으면 400 → HTTPError(OSError)
+    if "formResponse" not in u:                                   # 폼을 닫아 두면 closedform, 로그인을 요구하면 다른 주소로 감
+        raise Cut("까닭: 의견 받는 곳이 닫혀 있어요")

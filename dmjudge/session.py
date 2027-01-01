@@ -389,7 +389,7 @@ class Session:
             self.log_zero(self.cfg.get("calib_ms", 0.0), self.suggest[0], "추천 알림")
             self.set_calib(self.suggest[0])
             sg = self.suggest
-            if len(sg) == 4 and (sg[2] - sg[1]) / 2.0 <= self.ZERO_DONE_HALF and not (self.zero_for(self.active_mode()) or {}).get("edge"):   # 충분히 좁은 범위로 맞췄으면 '맞춤'
+            if len(sg) == 4 and (sg[2] - sg[1]) / 2.0 <= self.ZERO_OK_HALF and not (self.zero_for(self.active_mode()) or {}).get("edge"):   # 충분히 좁은 범위로 맞췄으면 '맞춤'
                 self.mark_zero_ok()
         self.suggest = None
 
@@ -1732,9 +1732,11 @@ class Session:
         return int((np.abs(e) > W).sum())
 
     # ------------------------------------------------------------ 영점 조절하기 (v0.6.2)
-    # 버튼을 누른 뒤에 친 곡만 모아 1판부터 추천을 보여 주고, 맞는 범위가 ±2ms 안으로 좁아지면 '이제 안 바꿔도 돼요'.
+    # 버튼을 누른 뒤에 친 곡만 모아 1판부터 추천을 보여 주고, 맞는 범위가 ±1.5ms 안으로 좁아지면 '이제 안 바꿔도 돼요'.
     # 추천은 결과 화면을 읽은 뒤에만 계산(곡 중 부하 없음). 적용은 사용자가 [보정 적용]을 눌러야만 (자동 영점 없음).
-    ZERO_DONE_HALF = 2.0
+    ZERO_DONE_HALF = 1.5       # 이만큼 좁아지면 영점 추천을 끝냄
+    ZERO_NEXT_HALF = 3.0       # 이만큼 좁아지면 튜토리얼에서 [다음]으로 갈 수 있음 (영점은 계속 잼)
+    ZERO_OK_HALF = 2.0         # 영점 조절 밖에서 추천을 넣었을 때 '맞춤'으로 적는 폭
     HARD_TIP_SD = 12.0
 
     def zero_run_on(self):
@@ -1754,11 +1756,42 @@ class Session:
                 self._zspans = getattr(self, "_zspans", []) + [(a, self._pc() * 1000.0)]
             self._zspan_a = None
             st = self.zero_run_state()
-            if st.get("done") and st.get("inside"):
+            if st.get("near") and st.get("inside"):
                 self._new_zero(st["mode"])
                 self.mark_zero_ok(st["mode"])
         self.cfg.pop("zero_run", None)
         self._check_zero()
+
+    def zero_rest(self):
+        """영점은 계속 재지만 일부러 어긋나게 치는 것은 끝남: 이제부터 친 판은 판정 타이밍 추천·자동 중점·오답노트에 들어감"""
+        if self.zero_run_on():
+            self.cfg["zero_run"]["rest"] = True
+        if self.zero_busy():
+            self._zspans = getattr(self, "_zspans", []) + [(self._zspan_a, self._pc() * 1000.0)]
+            self._zspan_a = None
+
+    def zero_resume(self):
+        """영점 화면으로 돌아옴: 다시 일부러 어긋나게 칠 수 있음"""
+        if self.zero_run_on() and not self.zero_busy():
+            self.cfg["zero_run"].pop("rest", None)
+            self._zspan_a = self._pc() * 1000.0
+            return True
+        return False
+
+    def zero_resting(self):
+        """튜토리얼에서 추천 영점을 넣고 넘어간 뒤 조용히 더 모으는 중"""
+        return self.zero_run_on() and bool(self.cfg["zero_run"].get("rest"))
+
+    def zero_note(self, st=None):
+        """영점을 재는 동안의 알림. 조용히 모으는 중이면 ±1.5 안으로 좁아졌을 때만"""
+        st = st or self.zero_run_state()
+        if not self.zero_resting():
+            return self.zero_run_text(st)
+        if not st.get("done"):
+            return ""
+        return "추천 영점은 %+.1f ms(±%.1f)이에요" % (st["best"], st["half"]) + (
+            "\n지금 영점과 같아요. [끝내기]를 누르면 돼요" if abs(st["cur"] - st["best"]) < 0.05 else
+            "\n지금은 %+.1f이에요. [보정 적용]을 누르면 추천값으로 바뀌고 끝나요" % st["cur"])
 
     def zero_busy(self):
         """이번에 켠 뒤로 [영점 조절하기]를 눌러 지금 맞추는 중인가 (지난번에 켜 둔 채 끈 것은 아님)"""
@@ -1780,7 +1813,7 @@ class Session:
         return [r for r in rs if not self.calib_split_on(r.get("mode"))]
 
     def zero_run_state(self, m=None):
-        """영점 조절 중 상태: n(모은 곡), best·lo·hi(맞는 범위), half(±), done(±2ms 안), cur(지금 영점), inside, amb"""
+        """영점 조절 중 상태: n(모은 곡), best·lo·hi(맞는 범위), half(±), done(±1.5ms 안), near(±3ms 안), cur(지금 영점), inside, amb"""
         m = m or self.active_mode() or self.cfg.get("mode")
         run = self.cfg.get("zero_run") or {}
         cur = round(self.calib_for(m), 1)
@@ -1810,7 +1843,8 @@ class Session:
         half = (z["hi"] - z["lo"]) / 2.0
         st.update(best=round(z["best"], 1), lo=z["lo"], hi=z["hi"], half=half, amb=z.get("ambiguous"), edge=z.get("edge"), at_end=z.get("at_end"),
                   inside=z["lo"] <= cur <= z["hi"])
-        st["done"] = half <= self.ZERO_DONE_HALF and not st["amb"] and not st["edge"]
+        sure = not st["amb"] and not st["edge"] and not st["at_end"]
+        st["done"], st["near"] = half <= self.ZERO_DONE_HALF and sure, half <= self.ZERO_NEXT_HALF and sure
         # 하드 판정 안내: 판정 경계가 흔들림의 2배쯤일 때 추천이 가장 빨리 모인다 (시뮬레이션: 흔들림 12ms보다 작으면
         # 하드(±20.83)가, 크면 노멀(±41.67)이 빠름). 그래서 흔들림이 작은데 노멀로 치고 있을 때만 하드를 권함
         e = np.concatenate([np.asarray(r["e0"], float) for r in rs])
@@ -1828,7 +1862,7 @@ class Session:
         if st.get("skip"):
             return st["skip"] + "\n" + Session.zero_run_text({k: v for k, v in st.items() if k != "skip"})
         if n == 0:
-            return "영점 조절 중 · 일부러 빠르게 한 판, 늦게 한 판 치고 결과 화면까지 봐 주세요"
+            return "영점 조절 중 · 쉬운 곡을 빠르게 한 판·늦게 한 판, 또는 어려운 곡 두 판 개박살 내기. 결과 화면까지 봐 주세요"
         if "best" not in st:
             return "영점 조절 중 · %d판째 · 아직 계산할 노트가 모자라요" % n
         if st.get("at_end"):
@@ -1846,7 +1880,7 @@ class Session:
         if st["done"]:
             tail = "[보정 적용]을 누르면 끝나요"
         else:
-            tail = "범위가 ±%.0f ms 안으로 좁아지면 끝나요" % Session.ZERO_DONE_HALF
+            tail = "범위가 ±%.1f ms 안으로 좁아지면 끝나요" % Session.ZERO_DONE_HALF
             if st.get("hard_tip"):
                 tail += " · 흔들림이 ±%.0f ms로 작은 편이라 하드 판정으로 치면 더 빨리 모여요" % st["sd"]
         return head + "\n" + tail
@@ -1862,6 +1896,8 @@ class Session:
         if st["done"]:
             self.mark_zero_ok(st["mode"])
             self.stop_zero_run()
+        elif st.get("near"):
+            self.mark_zero_ok(st["mode"])
         return st
 
     def log_zero(self, old, new, how, m=None):
@@ -1880,7 +1916,7 @@ class Session:
     def zero_status(self, m=None):
         """짧은 영점 상태: '영점 맞추는 중 (N판)' / '영점 맞춤 (날짜)' / '영점 다시 맞추기 (화면이 바뀜)' / '영점 안 맞춤'"""
         m = m or self.active_mode() or self.cfg.get("mode")
-        if self.zero_run_on():
+        if self.zero_run_on() and not self.zero_resting():
             return "영점 맞추는 중 (%d판)" % len(self._zero_songs(m, float(self.cfg["zero_run"].get("start", 0.0))))
         d = (self.cfg.get("zero_ok") or {}).get(self.calib_label(m))
         if d and not self._same_env({"env": (self.cfg.get("zero_env") or {}).get(self.calib_label(m))}):

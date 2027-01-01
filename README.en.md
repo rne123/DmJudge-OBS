@@ -118,7 +118,7 @@ If your game is not in Korean, press <b>[Get song titles]</b> on the same page o
 ### What the tutorial does
 
 1. <b>Play one song</b>: enter the same judgement timing, note output time and keys as in the game. DmJudge finds the gear, the judgement line and the note skin while you play.
-2. <b>Sync with the game</b>: turn on the game's FAST/SLOW guide. Play one song early on purpose and one late on purpose, using an easy chart (MX 10 or lower).
+2. <b>Sync with the game</b>: turn on the game's FAST/SLOW guide, then play two songs, whichever way is easier. Either play an easy chart (MX 10 or lower) once early and once late on purpose, or play two hard charts badly enough to end around 70-80%. The sync offset is <b>not</b> the game's judgement, so never enter it in the game's settings.
 3. <b>Measure by ear</b>: play AURORA 4B NORMAL by sound only to get a recommended note output time.
 4. <b>Try auto center</b>: play one or two easy songs comfortably to get a recommended judgement timing.
 

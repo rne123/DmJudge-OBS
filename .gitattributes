@@ -1,5 +1,2 @@
-# 외국어 README의 그림은 깃허브에서만 보이고, 받는 압축 파일과 자동 업데이트에서는 뺌 (받는 크기를 그대로 두려고)
-images/en export-ignore
-images/ja export-ignore
-images/zh-CN export-ignore
-images/zh-TW export-ignore
+# README의 그림은 깃허브에서만 보이고, 받는 압축 파일과 자동 업데이트에서는 뺌 (4MB → 1MB: 옛 버전은 받다가 한 번 끊기면 업데이트가 실패함)
+images export-ignore

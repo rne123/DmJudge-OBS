@@ -82,11 +82,23 @@ def passed(app):
     return ok
 
 
+def zero_mine(ses):
+    """영점 화면에 들어온 뒤에 친 판 (계산에 같이 넣는 튜토리얼 첫 판은 뺌: 그때는 글자를 켜라고 안내하기 전)"""
+    z = ses.cfg.get("zero_run") or {}
+    s0, s1 = float(z.get("start", 0.0)), float(z.get("first", 0.0))
+    return [r for r in ses.results if float(r.get("ts", 0.0)) >= s0 and float(r.get("ts", 0.0)) > s1]
+
+
+def zero_next(ses, z):
+    """튜토리얼에서 [다음]으로 가도 되는가: 영점 화면에서 한 판이라도 쳤고 범위가 ±3 안 (한 판만으로는 ±3에 못 들어와서, 튜토리얼 첫 판과 견준 값임)"""
+    return bool(z.get("near")) and any(r.get("use", True) and not r.get("excl") for r in zero_mine(ses))
+
+
 def zero_good(ses):
-    """영점이 맞는지: 맞춤으로 적어 뒀거나, 맞추는 중인데 지금 값이 이미 충분히 좁은 범위 안"""
+    """영점이 맞는지: 맞춤으로 적어 뒀거나, 재는 중인데 지금 값이 이미 ±3 안"""
     if ses.zero_run_on():
         z = ses.zero_run_state()
-        return bool(z.get("done") and z.get("inside"))
+        return bool(zero_next(ses, z) and z.get("inside"))
     return ses.zero_status().startswith("영점 맞춤")
 
 
@@ -255,7 +267,12 @@ class Tutorial:
         """영점 단계에 들어와서 구경만 하고 나감: 저절로 시작한 것은 저절로 끔"""
         if getattr(self, "z_auto", False) and self.ses.zero_run_on() and not self.ses.zero_run_state().get("n"):
             self.ses.stop_zero_run()
-        self.z_auto = False
+        if self.ses.zero_run_on() and (getattr(self, "z_res", False) or zero_good(self.ses)):      # ±3 안에서 넘어감: 영점은 계속 재고, 이제부터는 평소처럼 치는 판
+            self.ses.zero_rest()
+            if zero_good(self.ses):
+                self.ses.mark_zero_ok()
+            self.ctrl.save_cfg()
+        self.z_auto = self.z_res = False
 
     def move(self, d):
         i = IDS.index(self.step) if self.step in IDS else -1
@@ -370,10 +387,10 @@ class Tutorial:
         self.live[key] = (d, t)
 
     def set_line(self, key, ok, txt):
-        """ok: True 초록 / False 노랑 / None 회색"""
+        """ok: True 초록 / False 노랑 / "bad" 빨강 / None 회색"""
         if key in self.live:
             d, t = self.live[key]
-            self.app._cfg(d, fg=pal.GREEN if ok else pal.WARN if ok is False else pal.OFF)
+            self.app._cfg(d, fg=pal.LATE if ok == "bad" else pal.GREEN if ok else pal.WARN if ok is False else pal.OFF)
             self.app._cfg(t, text=txt, fg=pal.FG if ok is not None else pal.DIM)
 
     def pic(self, parent, bgr):
@@ -393,7 +410,7 @@ class Tutorial:
             self.start_at = IDS[0]
         sub = {"learn": "빠름과 늦음을 직접 눌러 보기", "game": "디맥을 켜면 저절로 확인", "values": "바꾼 적 없으면 버튼 한 번", "keys": "게임에서 쓰는 키 확인",
                "play": "치는 동안 기어와 노트를 저절로 찾기", "check": "잘 찾았는지 보기", "ind": "FAST/SLOW를 게임 위에" if not self.app.obs_edition else "OBS 방송 화면에",
-               "zero": "빠르게 한 판, 늦게 한 판", "mine": "귀판정을 재고 자동 중점 써 보기", "done": "기록 저장과 그래프 고르기"}
+               "zero": "두 판 쳐서 게임과 똑같이 맞추기", "mine": "귀판정을 재고 자동 중점 써 보기", "done": "기록 저장과 그래프 고르기"}
         if self.cfg.get("geometry"):             # 이미 맞춰 둔 사람은 이 표가 먼저
             self.table()
         c = self.card("처음부터 차례로" if self.cfg.get("geometry") else "")
@@ -1162,14 +1179,17 @@ class Tutorial:
     def p_zero(self, b):
         a = self.app
         self.lbl_s.configure(text="다 맞췄어요. 이제 디맥냥이와 게임이 똑같이 봐요." if self.z_fin() else
-                             "디맥냥이가 게임과 똑같이 보도록 맞춰요. 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치면 돼요. 점수는 신경 쓰지 마세요.")
+                             "디맥냥이가 게임과 똑같이 보도록 맞춰요. 아래 둘 중 편한 쪽으로 두 판 쳐요. 한 판 만에 초록색(±3 안)이 되면 바로 넘어가도 돼요. 아직 넓으면 더 쳐요. 점수는 신경 쓰지 마세요.")
         self.z_auto = False
+        a._zero_ban(self.body).pack(fill="x", pady=(6, 2))
         old = "zero_judge" in state(self.cfg)
         if self.z_fin() and old:                # 되돌릴 것이 있으면 맨 위에
             self.p_zero_end()
         elif not self.z_fin() and not self.ses.zero_run_on():
             self.z_start()                      # 모으기만 저절로 시작. 영점은 버튼을 눌러야만 바뀜
             self.z_auto = True
+        elif not self.z_fin():
+            self.z_res = self.ses.zero_resume()
         if not self.z_fin():
             c = self.card("① 게임과 똑같이 맞추기", "게임 설정을 열고 둘 다 똑같이 맞춰 주세요. 다르면 그 차이만큼 틀린 값이 나와요.")
             self.text(c, "게임의 FAST/SLOW 가이드를 반드시 켜고, 출력 내용은 TEXT로 두세요. 눈금이 아니라 FAST/SLOW 글자가 떠야 디맥냥이가 읽어요.", 11, pal.WARN, bold=True)
@@ -1179,15 +1199,19 @@ class Tutorial:
             a._spin(r, a.var_judge, -150, 150, 1, "%.0f", a.on_settings).pack(side="left")
             self.check_line(c, "z_kind", "판정 종류 확인")
             self.check_line(c, "z_fs", "FAST/SLOW 가이드")
-            c = self.card("② 두 판 치기", "편하게 칠 수 있는 곡으로 쳐요 (추천: %s). 판마다 결과 화면의 숫자가 다 올라갈 때까지 봐 주세요." % ZERO_SONG)
-            self.check_line(c, "z_f", "한 판은 빠르게")
-            self.check_line(c, "z_s", "한 판은 늦게")
+            c = self.card("② 둘 중 편한 쪽으로 두 판", "판마다 결과 화면의 숫자가 다 올라갈 때까지 봐 주세요.")
+            self.text(c, "쉬운 곡 (%s): 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치기" % ZERO_SONG, 11, pal.FG, bold=True)
+            self.text(c, "어려운 곡: 결과가 70~80%쯤 나오게 개박살 내기 두 판. 90% 이하가 많이 뜰수록 좋아요. 끝까지만 치면 돼요.", 11, pal.FG, bold=True)
+            self.check_line(c, "z_f", "FAST 글자")
+            self.check_line(c, "z_s", "SLOW 글자")
+            self.check_line(c, "z_r", "영점 ±3 안")
         else:
             c = self.card("내 영점")
         h = tk.Frame(c, bg=self.CARD)
         h.pack(fill="x")
         x = tk.Frame(h, bg=self.CARD)
         x.pack(side="left")
+        a._lbl(x, "디맥냥이 전용 숫자 (게임 판정 아님)", 10, True, fg=pal.WARN, anchor="w").pack(anchor="w")
         self.z_big = a._lbl(x, "", 26, True, anchor="w")
         self.z_big.pack(anchor="w")
         self.z_sub = a._lbl(x, "", 9, fg=pal.DIM, anchor="w")
@@ -1200,7 +1224,6 @@ class Tutorial:
         self.z_btn.pack(side="right")
         self.z_re = a._btn(h, "다시 재기", self.z_again)            # 추천값을 넣지 않고도 처음부터 다시
         self.z_re.configure(font=("Malgun Gothic", 10), padx=10, pady=7)
-        self.text(c, a.ZERO_ONLY, 10)
         self.z_cv = tk.Canvas(c, height=12, width=200, bg=self.CARD, highlightthickness=0)
         self.z_cv.pack(fill="x", pady=(10, 4))
         self.z_txt = self.text(c, "", 10)
@@ -1250,8 +1273,7 @@ class Tutorial:
 
     def t_zero_lines(self, on):
         """① 아래 두 줄: 맞추는 동안 친 판의 결과로 저절로 확인"""
-        s0 = float((self.cfg.get("zero_run") or {}).get("start", 0.0))
-        rs = [r for r in self.ses.results if float(r.get("ts", 0.0)) >= s0] if on else []
+        rs = zero_mine(self.ses) if on else []
         name = {"normal": "노멀", "hard": "하드", "max": "맥스"}
         r = rs[-1] if rs else None
         if r is None:
@@ -1296,10 +1318,16 @@ class Tutorial:
 
     def z_start(self):
         self.ses.start_zero_run()
-        # 방금 튜토리얼에서 끝까지 친 판도 같은 설정이면 첫 판으로 씀
+        # 방금 튜토리얼에서 끝까지 친 판도 같은 설정이면 계산에 넣음 (글자를 못 읽었어도 결과 숫자는 쓸 수 있음). 아래 확인 줄에는 안 넣음 (zero_mine)
         if self.rec is not None and self.rec.get("ts") and getattr(self, "skin_same", False) and not self.rec.get("excl"):
-            self.cfg["zero_run"]["start"] = float(self.rec["ts"]) - 1.0
+            self.cfg["zero_run"].update(start=float(self.rec["ts"]) - 1.0, first=float(self.rec["ts"]))
         self.ctrl.save_cfg()
+
+    def n_zero(self):
+        """[다음]: ±3 안이면 추천 영점을 넣고 넘어감. 그 뒤에 친 판도 계속 모음 (_zero_leave)"""
+        if self.ses.zero_run_on() and zero_next(self.ses, self.ses.zero_run_state()):
+            self.ses.apply_zero_run()
+            self.ctrl.save_cfg()
 
     def z_again(self):
         if self.app.on_zero_again():
@@ -1331,38 +1359,51 @@ class Tutorial:
         z = self.ses.zero_run_state() if on else {}
         half = z.get("half")
         rs, miss = self.t_zero_lines(on)
+        if not rs:                               # 첫 판만 있을 때: 아직 시작 전으로 보여 줌
+            half = None
+            z = {k: v for k, v in z.items() if k in ("n", "cur", "mode", "skip")}
         ok = bool(z.get("done") and z.get("inside"))
-        a._cfg(self.z_big, text="영점 %+.1f" % cur, fg=pal.GREEN if fin or ok else pal.FG)
+        near = on and zero_next(self.ses, z)      # [다음]을 누르면 추천값을 넣고 넘어감 (n_zero). 영점은 계속 잼
+        for key, m in zip(("z_f", "z_s"), self.z_side):      # 한쪽으로만 쏠려 쳤어도 범위가 좁혀졌으면 됨
+            if near and m < self.Z_MIN:
+                self.set_line(key, True, "이만하면 충분해요")
+        if half is None:
+            self.set_line("z_r", None, "한 판 치면 확인해요")
+        elif z.get("near"):
+            self.set_line("z_r", True, "지금 ±%.1f. 들어왔어요." % half)
+        else:
+            self.set_line("z_r", "bad", "지금 ±%.1f. 더 쳐 주세요." % half)
+        a._cfg(self.z_big, text="영점 %+.1f ±%.1f" % (cur, half) if half is not None else "영점 %+.1f" % cur, fg=pal.GREEN if fin or near else pal.FG)
         if not on:
             a._cfg(self.z_sub, text=self.ses.zero_status())
             a._cfg(self.z_btn, text="다시 맞추기" if fin else "시작하기")
-            t = "다 맞췄어요. 모니터나 해상도를 바꾸면 그때 다시 맞춰 주세요." if fin else "[시작하기]를 누르고 빠르게 한 판, 늦게 한 판 쳐 주세요."
+            t = "다 맞췄어요. 모니터나 해상도를 바꾸면 그때 다시 맞춰 주세요." if fin else "[시작하기]를 누르고 두 판 쳐 주세요."
         else:
             a._cfg(self.z_sub, text="%d판 모았어요" % z.get("n", 0))
             f_, s_ = self.z_side
             both = min(f_, s_) >= self.Z_MIN
             if both:
-                go = "이제 평소대로 한 판 더 치면 두 판이 서로 맞는지 확인돼요."
+                go = "한 판 더 쳐 주세요. 절반은 빠르게 절반은 늦게 치거나, 어려운 곡을 한 번 더 개박살 내면 돼요. 먼저 넘어가려면 [나중에 이어서]를 누르세요. 그 뒤에 친 판도 계속 모여요."
             elif max(f_, s_) >= self.Z_MIN:
-                go = "이제 일부러 %s 한 판 쳐 주세요." % ("늦게" if f_ > s_ else "빠르게")
+                go = "이제 일부러 %s 한 판 치거나, 어려운 곡을 한 판 더 개박살 내 주세요." % ("늦게" if f_ > s_ else "빠르게")
             else:
-                go = "일부러 빠르게 한 판, 늦게 한 판 쳐 주세요."
+                go = "쉬운 곡을 빠르게 한 판, 늦게 한 판 치거나, 어려운 곡을 두 판 개박살 내 주세요."
             if "best" not in z:
-                t = go if not z.get("n") else "아직 계산할 노트가 모자라요. " + go
+                t = go if not rs else "아직 계산할 노트가 모자라요. " + go
             elif z.get("at_end"):
                 t = "맞는 값을 못 찾았어요. 게임의 판정 종류와 판정 타이밍을 디맥냥이에도 똑같이 넣었는지 봐 주세요."
             elif z.get("amb"):
                 t = "빠른 쪽과 느린 쪽 값이 비슷하게 맞아서 아직 못 정했어요. " + go
             elif ok:
                 t = "지금 영점이 잘 맞아요. [끝내기]를 누르면 돼요."
-            elif z.get("done"):
-                t = "충분히 정확해졌어요. [%+.1f로 맞추기]를 누르면 끝이에요." % z["best"]
+            elif near:
+                t = "추천 영점은 %+.1f이에요 (±%.1f). [다음]을 누르면 이 값으로 맞추고 넘어가요. 그 뒤에 친 판도 계속 모아서, 더 정확해지면 알려 드려요." % (z["best"], half)
             else:
                 t = "추천은 %+.1f이에요 (맞는 범위 ±%.1f). %s%s" % (z["best"], half, "지금 넣어도 돼요. " if both else "", go)
             can = "best" in z and not z.get("amb") and not z.get("at_end")
             put = can and not ok and abs(cur - z["best"]) < 0.05       # 추천을 이미 넣음: 더 칠 일만 남음
             if put:
-                t = "추천 %+.1f을 넣어 뒀어요 (맞는 범위 ±%.1f). %s ±2.0 안으로 들어오면 끝이고, 이 화면을 닫고 쳐도 위쪽 막대가 알려 드려요." % (cur, half, go)
+                t = "추천 %+.1f을 넣어 뒀어요 (맞는 범위 ±%.1f). %s" % (cur, half, go)
             a._cfg(self.z_btn, text="끝내기" if ok else "적용했어요" if put else "%+.1f로 맞추기" % z["best"] if can else "치는 중")
             if rs and rs[-1].get("excl"):
                 w = rs[-1].get("why")
@@ -1374,10 +1415,10 @@ class Tutorial:
         if re_ != bool(self.z_re.winfo_manager()):
             self.z_re.pack(side="right", padx=(0, 6)) if re_ else self.z_re.pack_forget()
         self.z_btn.configure(bg=pal.BTN if busy or fin else pal.OKC, fg=pal.FG if busy or fin else pal.INK)
-        self.set_ready(fin, skip="나중에 이어서")
+        self.set_ready(fin or near, skip="나중에 이어서")
         a._cfg(self.z_txt, text=t)
-        # 얼마나 좁혀졌는지: ±15에서 ±2까지 (여러 판을 합치면 폭이 판 수의 제곱근만큼 줄어듦)
-        p = 1.0 if fin or ok or z.get("done") else 0.0 if half is None or z.get("amb") else max(0.05, min(0.97, 2.0 / max(half, 2.0)))
+        # 얼마나 좁혀졌는지: ±3에서 가득 참 (여러 판을 합치면 폭이 판 수의 제곱근만큼 줄어듦)
+        p = 1.0 if fin or near else 0.0 if half is None or z.get("amb") else max(0.05, min(0.97, 3.0 / max(half, 3.0)))
         W = self.z_cv.winfo_width()
         if (W, p) != getattr(self, "_zp", None) or not self.z_cv.find_all():
             self._zp = (W, p)
@@ -1656,7 +1697,7 @@ def places(app):
         ("timing", "판정 타이밍", "%+d" % int(c.get("judge_setting_ms", 0)), "게임에서 이 숫자를 바꿨을 때", "판정선", app._rec_row["judge"],
          "게임 설정의 판정 타이밍과 같은 숫자를 넣어 주세요."),
         ("zero", "영점", "%+.1f" % float(c.get("calib_ms", 0.0)), "모니터나 해상도를 바꿨을 때", "판정선", app._r_cal2,
-         "[영점 조절하기]를 누르고 빠르게 한 판, 늦게 한 판 치면 추천값이 나와요."),
+         "[영점 조절하기]를 누르고 쉬운 곡을 빠르게 한 판, 늦게 한 판 치거나, 어려운 곡을 두 판 개박살 내면 추천값이 나와요."),
         ("auto", "자동 중점", "켜짐" if c.get("auto_center") else "꺼짐", "치는 자리가 바뀐 것 같을 때", "판정선", app._r_auto2,
          "켜 두고 편하게 치면 게임에 넣을 판정 타이밍을 알려줘요."),
         ("ind", "인디케이터", "켜짐" if ind else "꺼짐", "모양을 바꿀 때" if obs else "모양이나 자리를 바꿀 때", "인디케이터", None if app.clean else app._indcard.card,

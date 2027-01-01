@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 MAX_BYTES = 40 * 1024 * 1024
 _BUSY = ("check", "down", "test")
 
@@ -106,14 +106,102 @@ def safe(p):
     return q[-1] not in _KEEP_FILES and not q[-1].endswith((".csv", ".bak", ".pyc", ".npz")) and ".broken_" not in q[-1]
 
 
+class Cut(ConnectionError):
+    """인터넷에서 받지 못함. why: 실패 화면에 보일 까닭"""
+
+    def __init__(self, why, more=""):
+        super().__init__("%s %s" % (why, more))
+        self.why = why
+
+
+W_CERT, W_SLOW, W_NAME, W_CUT, W_SHUT = ("까닭: 인증서를 확인하지 못했어요", "까닭: 응답이 너무 늦어요", "까닭: 인터넷 주소를 찾지 못했어요",
+                                         "까닭: 중간에 연결이 끊겼어요", "까닭: 서버에 연결하지 못했어요")
+
+
+def reason(e):
+    """실패 화면에 보일 까닭 한 줄 (제보 사진만 보고도 원인을 알 수 있게)"""
+    import http.client
+    import socket
+    import ssl
+    import urllib.error
+    import zipfile
+    if isinstance(e, Cut):
+        return e.why
+    if isinstance(e, urllib.error.HTTPError):
+        return "까닭: 서버가 오류 %d번을 보냈어요" % e.code
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, Exception):
+        e = e.reason
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return W_CERT
+    if isinstance(e, TimeoutError):
+        return W_SLOW
+    if isinstance(e, socket.gaierror):
+        return W_NAME
+    if isinstance(e, (ConnectionResetError, ConnectionAbortedError, http.client.HTTPException, ssl.SSLError)):
+        return W_CUT
+    if isinstance(e, (ConnectionError, urllib.error.URLError)) or getattr(e, "winerror", None) in (10013, 10051, 10065):
+        return W_SHUT
+    if isinstance(e, zipfile.BadZipFile):
+        return "까닭: 받은 파일이 깨졌어요"
+    if isinstance(e, subprocess.TimeoutExpired):
+        return "까닭: 새 버전을 시험하는 데 너무 오래 걸렸어요"
+    if isinstance(e, OSError):
+        return "까닭: 파일을 쓰지 못했어요 (%s)" % (getattr(e, "winerror", None) or e.errno or type(e).__name__)
+    return "까닭: %s" % type(e).__name__
+
+
+def _curl(url, limit, step=None, data=None, ctype=""):
+    """윈도우에 들어 있는 curl로 받음: 인증서를 윈도우가 직접 확인해서, 파이썬이 인증서를 못 찾는 PC에서도 될 수 있음.
+    data가 있으면 보냄(의견 보내기). 그때는 받은 내용 끝에 "\n마지막 주소"를 붙여 돌려줌"""
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    if not os.path.isfile(exe):
+        raise Cut(W_SHUT, "no curl")
+    a = [exe, "-q", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "12", "-Y", "1", "-y", "20", "--max-time", "600",
+         "-A", "DmJudge-update"] + (["-H", "Accept: application/vnd.github.raw"] if "//api." in url else [])
+    a += (["-H", "Content-Type: " + ctype, "--data-binary", "@-", "-w", "\\n%{url_effective}"] if data is not None else []) + [url]
+    p = subprocess.Popen(a, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=0x08000000)
+    out = bytearray()
+    try:
+        if data is not None:
+            try:
+                p.stdin.write(data)                            # curl은 다 읽은 뒤에 보내기 시작함
+                p.stdin.close()
+            except OSError:
+                pass                                           # 먼저 끝남: 까닭은 아래 끝값으로
+        while True:
+            b = p.stdout.read(65536)
+            if not b:
+                break
+            out += b
+            if len(out) > limit:
+                raise ValueError("파일이 너무 커요")
+            if step:
+                step(len(out))
+        err = p.stderr.read().decode("utf-8", "replace")[-300:]
+        rc = p.wait(timeout=10)
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.stdout.close()
+        p.stderr.close()
+    if rc:
+        m = re.search(r"error: (\d{3})", err) if rc == 22 else None
+        if m:
+            raise Cut("까닭: 서버가 오류 %d번을 보냈어요" % int(m.group(1)))
+        raise Cut({6: W_NAME, 28: W_SLOW, 35: W_CERT, 60: W_CERT, 77: W_CERT, 18: W_CUT, 56: W_CUT}.get(rc, W_SHUT), "curl %d %s" % (rc, err))
+    return bytes(out)
+
+
 def _get(url, limit, step=None):
     import urllib.request
     h = {"User-Agent": "DmJudge-update", "Accept": "application/vnd.github.raw"} if "//api." in url else {"User-Agent": "DmJudge-update"}
     with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=12) as r:
-        out = bytearray()
+        out, n = bytearray(), r.headers.get("Content-Length")
         while True:
             b = r.read(65536)
             if not b:
+                if n and n.isdigit() and len(out) < int(n):      # 덜 받고 끊긴 것: 다 받은 줄 알고 넘어가지 않게
+                    raise Cut(W_CUT, "%d / %s" % (len(out), n))
                 return bytes(out)
             out += b
             if len(out) > limit:
@@ -162,15 +250,20 @@ def _move(src, dst):
 
 # ---------------------------------------------------------------- 받기 (따로 도는 스레드에서)
 def _first(*ways):
-    """차례로 해 보고 처음 된 것. 모두 안 되면 마지막 오류. 인터넷 오류일 때만 다음으로 넘어감"""
+    """차례로 해 보고 처음 된 것. 모두 안 되면 첫 오류(나머지는 오류 기록에 같이 남김). 인터넷 오류일 때만 다음으로 넘어감"""
     import http.client
+    bad = []
     for i, f in enumerate(ways):
         try:
             return f()
-        except (OSError, http.client.HTTPException):          # URLError·끊김·시간 초과는 모두 OSError
-            if i == len(ways) - 1:
-                raise
-            time.sleep(1.0)
+        except (OSError, http.client.HTTPException) as e:     # URLError·끊김·시간 초과는 모두 OSError
+            bad.append(e)
+            if i < len(ways) - 1:
+                time.sleep(1.0)
+    if hasattr(bad[0], "add_note"):
+        for e in bad[1:]:
+            bad[0].add_note("then: %s %s" % (type(e).__name__, str(e)[:200]))
+    raise bad[0]
 
 
 def tag_url(ver, p):
@@ -190,7 +283,7 @@ def one_by_one(d, step=None):
             if p != "version.json" and not safe(p):
                 raise Mixed(p)
             u = tag_url(v, p)
-            b = _first(lambda: _get(u, MAX_BYTES), lambda: _get(u, MAX_BYTES))
+            b = _first(lambda: _get(u, MAX_BYTES), lambda: _get(u, MAX_BYTES), lambda: _curl(u, MAX_BYTES))
             n += len(b)
             if n > MAX_BYTES * 2:
                 raise ValueError("파일이 너무 커요")
@@ -203,7 +296,7 @@ def one_by_one(d, step=None):
 def fetch_info():
     """저장소의 최신 버전 정보"""
     u = info_url()
-    d = json.loads(_first(lambda: _get(u, 200000), lambda: _get(u, 200000), lambda: _get(info_url2(), 200000)).decode("utf-8"))
+    d = json.loads(_first(lambda: _get(u, 200000), lambda: _get(u, 200000), lambda: _curl(u, 200000), lambda: _get(info_url2(), 200000)).decode("utf-8"))
     if num(d.get("version")) is None:
         raise ValueError("버전 정보를 읽지 못했어요")
     return d
@@ -393,6 +486,7 @@ class Updater:
 
     def __init__(self, cfg):
         self.cfg, self.state, self.info, self.why, self.pct, self.at = cfg, "idle", None, "", 0, 0.0
+        self.code = ""                                         # 실패한 까닭 한 줄 (reason)
         self.todo = None                                       # 끄면서 할 일: "new" / "back"
         r = _load(work("result.json"))
         self.result = r
@@ -411,15 +505,21 @@ class Updater:
     def _go(self, state, fn):
         if self.busy or self.state == "ready":
             return
-        self.state, self.why, self.pct = state, "", 0
+        self.state, self.why, self.code, self.pct = state, "", "", 0
 
         def run():
             try:
                 fn()
             except Exception as e:
                 import http.client
+                import ssl
                 import urllib.error
-                net = isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+                import zipfile
+                if state == "check" and self.info:             # 새 버전이 있는 것은 이미 앎: 다시 확인하다 끊긴 것은 업데이트 실패가 아님
+                    self.state = "new"
+                    return
+                net = isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, ssl.SSLError, zipfile.BadZipFile))
+                self.code = "" if isinstance(e, (Mixed, Parts)) else reason(e)
                 if isinstance(e, Mixed):
                     self.why = "새 버전이 아직 다 올라오지 않았어요. 잠시 뒤에 다시 해 주세요."
                 elif isinstance(e, Parts):
@@ -453,7 +553,7 @@ class Updater:
             def step(n):
                 self.pct = min(99, int(100 * n / size))
             z = zip_url()
-            blob = _first(lambda: _get(z, MAX_BYTES, step), lambda: _get(z, MAX_BYTES, step), lambda: one_by_one(self.info, step))
+            blob = _first(lambda: _get(z, MAX_BYTES, step), lambda: _get(z, MAX_BYTES, step), lambda: _curl(z, MAX_BYTES, step), lambda: one_by_one(self.info, step))
             d = unpack(blob)
             self.state = "test"
             try_new()

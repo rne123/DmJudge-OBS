@@ -718,7 +718,7 @@ def main():
                         zt = ("  · 영점 보정 추천 %+.1f (%d곡)" % (z["best"], z["n"])) if z and z.get("n", 0) >= 3 else \
                              ("  · 영점 추천까지 %d곡 더" % (3 - n_ok)) if n_ok < 3 else ""
                         if ses.zero_run_on():          # 영점 조절 중: 이번 판까지의 추천 (자세한 안내는 위 막대)
-                            zt = "  · " + ses.zero_run_text(ses.zero_run_state()).split("\n")[0]
+                            zt = "".join("  · " + x for x in ses.zero_note().split("\n")[:1] if x)
                         mt = "  · 미션 곡(하드 판정)으로 저장" if rec.get("mission") else ""
                         if rec.get("excl") and "%" not in rec["excl"]:
                             mt += "  · 버튼을 확인하지 못해서 이 곡은 영점 추천에서 뺐어요"
@@ -787,7 +787,7 @@ def main():
                         z = ses.zero
                         zt = ("  · 영점 보정 추천 %+.1f (%d곡)" % (z["best"], z["n"])) if z and z.get("n", 0) >= 3 else ""
                         if ses.zero_run_on():
-                            zt = "  · " + ses.zero_run_text(ses.zero_run_state()).split("\n")[0]
+                            zt = "".join("  · " + x for x in ses.zero_note().split("\n")[:1] if x)
                         app.set_status(msg="래더 %d라운드 점수 읽음: %s점 (디맥냥이 예상 %s점)%s  · 래더 곡으로 저장%s" % (
                             rec["round"], format(rec["score"], ","),
                             format(ses.predicted_score(rec) or 0, ","), zt, ses.gmode_hint(rec)) + (

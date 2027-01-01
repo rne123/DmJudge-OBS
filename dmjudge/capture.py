@@ -19,8 +19,8 @@ ACQ = {"wait": 0, "t": 0.0, "gap": 0.0, "next": 0.0}
 
 
 def rate_gap(rate):
-    """[초당 캡처] → 화면을 받는 간격(초). 144는 나오는 화면을 모두"""
-    return 1.0 / rate if rate in (18, 36, 72) else 0.0
+    """[초당 캡처] → 화면을 받는 간격(초)"""
+    return 1.0 / rate if rate in (36, 72, 144) else 0.0
 
 
 def fix_dxcam():
@@ -46,10 +46,10 @@ def fix_dxcam():
                 raise comtypes.COMError(hr, "" if timeout else ctypes.FormatError(hr), (None,) * 5)
             if ACQ["gap"] and info._obj.AccumulatedFrames:      # (0 = 마우스만 움직임)
                 late = ACQ["t"] - ACQ["next"]
-                if -ACQ["gap"] <= late < -0.002:                # 2ms = 화면이 나오는 시각의 흔들림
+                if late < -0.002:                               # 2ms = 화면이 나오는 시각의 흔들림
                     self.ReleaseFrame()                         # 베끼기 전에 바로 돌려줌: 화면 복사도 노트 읽기도 안 함
                     raise comtypes.COMError(0x887A0027 - (1 << 32), "", (None,) * 5)
-                ACQ["next"] = (ACQ["next"] if abs(late) < ACQ["gap"] else ACQ["t"]) + ACQ["gap"]      # 멈칫한 뒤에는 새로 셈
+                ACQ["next"] = (ACQ["next"] if late < ACQ["gap"] else ACQ["t"]) + ACQ["gap"]      # 멈칫한 뒤에는 새로 셈
             return hr
         dxgi.IDXGIOutputDuplication.AcquireNextFrame = acquire
         done.append("acquire")

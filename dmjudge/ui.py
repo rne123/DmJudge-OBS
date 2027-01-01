@@ -1413,7 +1413,7 @@ class App(GraphDraw):
             self._ms_box(self._row(b, "ms 숫자"))
 
         b = self._card(t, "영점")          # 설명은 [영점이란?]에 있음
-        self._para(b, self.ZERO_ONLY, 10, fg=pal.FG).pack(fill="x", pady=(0, 6))
+        self._zero_ban(b).pack(fill="x", pady=(0, 8))
         r = self._row(b, "영점 보정 ms", " ")
         self.sp_calib = self._spin(r, self.var_calib, -40, 40, 0.5, "%.1f", self.on_calib_manual)
         self.sp_calib.pack(side="left")
@@ -1592,7 +1592,13 @@ class App(GraphDraw):
         self.btn_fb.pack(side="left")
         self.lbl_fb = self._para(r)
         self.lbl_fb.pack(side="left", fill="x", expand=True, padx=(12, 0))
-        self._hold(self.lbl_fb, self.FB_FAIL)
+        self._hold(self.lbl_fb, lang.tr(self.FB_FAIL) + "\n" + lang.tr("까닭: 인증서를 확인하지 못했어요"))
+        self._fb_row, q = r, tk.Frame(b, bg=pal.CARD)
+        self.fr_fbq = q                                        # 오류 기록을 끈 채 [보내기]를 누르면 한 번 물음 (저절로 보내지 않음)
+        self._para(q, "디맥냥이에 남은 오류 기록이 있어요. 같이 보내면 원인을 훨씬 빨리 찾을 수 있어요.", 10, fg=pal.FG).pack(fill="x", pady=(0, 8))
+        self._btn(q, "같이 보내기", lambda: self._fb_answer(True), primary=True).pack(side="left")
+        self._btn(q, "글만 보내기", lambda: self._fb_answer(False)).pack(side="left", padx=(6, 0))
+        self._btn(q, "내용 보기", self.on_fb_logview).pack(side="left", padx=(6, 0))
         self._para(b, "위에 쓴 글과 넣은 사진, 디맥냥이 버전만 보내요. 오류 기록은 켰을 때만 가요. 오류 내용과 못 읽은 판의 줄별 노트 수·누른 횟수, 게임 창 크기가 들어 있어요. 친 기록, 설정, 누른 키는 보내지 않아요." if F.PIC_URL else
                    "위에 쓴 글과 디맥냥이 버전만 보내요. 오류 기록은 켰을 때만 가요. 오류 내용과 못 읽은 판의 줄별 노트 수·누른 횟수, 게임 창 크기가 들어 있어요. 친 기록, 설정, 누른 키는 보내지 않아요.").pack(fill="x", pady=(10, 0))
         self._say_fb(*self._fb_msg)
@@ -1758,8 +1764,15 @@ class App(GraphDraw):
         self.lbl_fbp.pack(side="left", padx=(12, 8))
         self.btn_fbx.pack(side="left")
 
-    def on_feedback(self):
+    def _fb_answer(self, log):
+        """[오류 기록도 같이 보낼까요?]의 답"""
+        self._fb_log = log
+        self.var_fblog.set(1 if log else 0)
+        self.on_feedback(False)
+
+    def on_feedback(self, ask=True):
         from . import feedback as F
+        self.fr_fbq.pack_forget()
         if self._fb_busy:
             return
         text, who = self.tx_fb.get("1.0", "end-1c").strip(), self.var_who.get()
@@ -1769,19 +1782,26 @@ class App(GraphDraw):
         if len(text) > F.MAX:
             self._say_fb("글이 너무 길어요. 3,000자까지 보낼 수 있어요.", True)
             return
+        if ask and not self._fb_log and F.fresh_log():
+            self._say_fb("")
+            self.fr_fbq.pack(fill="x", pady=(12, 0), after=self._fb_row)
+            return
         self._fb_busy, res, pic, log = True, {}, self._fb_pic, F.error_log() if self._fb_log else ""
+
+        from .update import reason
 
         def work():
             try:
                 if pic and not pic["url"]:                   # 사진은 갔는데 글이 못 갔으면 다시 누를 때 사진을 또 보내지 않음
                     try:
                         pic["url"] = F.send_pic(pic["jpg"])
-                    except OSError:
+                    except OSError as e:
                         res["err"] = "사진을 보내지 못했어요. 조금 뒤에 다시 누르거나, 사진을 빼고 보내 주세요."
+                        res["why"] = reason(e)
                         return
                 F.send(text, who, pic["url"] if pic else "", log)
-            except OSError:
-                res["err"] = self.FB_FAIL
+            except OSError as e:
+                res["err"], res["why"] = self.FB_FAIL, reason(e)
             except Exception:
                 C.log_error("의견 보내기")
                 res["err"] = "보내지 못했어요. 쓴 글은 그대로 있어요."
@@ -1799,7 +1819,7 @@ class App(GraphDraw):
                 self.var_fblog.set(0)
             if "err" not in res and self.tx_fb.get("1.0", "end-1c").strip() == text:      # 보내는 동안 더 쓴 글은 지우지 않음
                 self.tx_fb.delete("1.0", "end")
-            self._say_fb(res.get("err") or "보냈어요. 고마워요!", "err" in res)
+            self._say_fb((lang.tr(res["err"]) + ("\n" + lang.tr(res["why"]) if "why" in res else "")) if "err" in res else "보냈어요. 고마워요!", "err" in res)
         self._say_fb("보내는 중…")
         th.start()
         self.root.after(50, wait)
@@ -1886,10 +1906,9 @@ class App(GraphDraw):
         self._paint_wide()
 
     RATE_TIP = ("1초에 게임 화면을 몇 번 읽을지 골라요. 줄이면 PC 부담이 줄지만 노트를 더 놓쳐요. 게임이 끊길 때만 낮춰 보세요.\n\n"
-                "144: 나오는 화면을 모두 읽어요. 가장 정확해요.\n\n"
-                "72: 화면 읽는 CPU를 약 40% 덜 써요. 놓치는 노트 0.8% → 1.4%\n\n"
-                "36: 화면 읽는 CPU를 약 55% 덜 써요. 놓치는 노트 0.8% → 2.6%\n\n"
-                "18 (권장하지 않음): 화면 읽는 CPU를 약 65% 덜 써요. 놓치는 노트 0.8% → 4.8%. 동그란 노트는 끊기지 않아도 10개 중 1개쯤 놓치고, 9배속보다 빠르면 하나도 못 읽을 수 있어요.\n\n"
+                "144: 1초에 144번까지 읽어요. 가장 정확해요.\n\n"
+                "72: 화면 읽는 CPU를 약 40% 덜 써요. 놓치는 노트 0.3% → 0.5%\n\n"
+                "36: 화면 읽는 CPU를 약 65% 덜 써요. 놓치는 노트 0.3% → 0.8%\n\n"
                 "144와 견준 값이에요. 놓치는 노트는 화면이 자주 끊기는 상황을 흉내 내어 쟀어요. PC마다 달라요.")
 
     def _build_win(self, t):
@@ -1897,8 +1916,8 @@ class App(GraphDraw):
         self.var_alpha = tk.IntVar(value=int(round(float(self.cfg["ui"].get("alpha", 0.92)) * 100)))
         self._spin(self._row(b, "창 투명도 %"), self.var_alpha, 40, 100, 5, "%.0f", self.on_alpha, 5).pack(side="left")
         r = self._row(b, "초당 캡처")
-        v = self.var_rate = tk.IntVar(value=self.cfg.get("cap_rate") if self.cfg.get("cap_rate") in (18, 36, 72) else 144)
-        for n, txt in ((18, "18 (권장하지 않음)"), (36, "36"), (72, "72"), (144, "144")):
+        v = self.var_rate = tk.IntVar(value=self.cfg.get("cap_rate") if self.cfg.get("cap_rate") in (36, 72) else 144)
+        for n, txt in ((36, "36"), (72, "72"), (144, "144")):
             tk.Radiobutton(r, text=txt, value=n, variable=v, command=self.on_rate, **look.toggle_kw(r, True)).pack(side="left", padx=(0, 6))
         self._q(r, "초당 캡처", self.RATE_TIP).pack(side="left")
         self.var_top = tk.IntVar(value=1 if self.cfg["ui"].get("topmost", not self.obs_edition) else 0)
@@ -2736,13 +2755,15 @@ class App(GraphDraw):
         v = (u.info or {}).get("version", "")
         busy = u.busy or u.state == "ready"
         head = {"check": "새 버전이 있는지 보는 중이에요", "down": "새 버전을 받는 중이에요  %d%%" % u.pct, "test": "잘 켜지는지 시험하는 중이에요",
-                "ready": "곧 다시 켜져요", "error": "업데이트를 못 했어요", "new": "새 버전 v%s이 나왔어요" % v}.get(u.state, "최신 버전이에요")
+                "ready": "곧 다시 켜져요", "error": "업데이트를 못 했어요" if u.info else "새 버전을 확인하지 못했어요", "new": "새 버전 v%s이 나왔어요" % v}.get(u.state, "최신 버전이에요")
         if u.state == "idle":
             head = "아직 확인하지 않았어요"
         self._lbl(f, head, 12, True, anchor="w").pack(fill="x")
         self._para(f, "지금 버전 v%s" % VERSION, 9).pack(fill="x")
         if u.state == "error":
             self._para(f, u.why, 10, fg=pal.FG).pack(fill="x", pady=(6, 0))
+            if u.code:
+                self._para(f, u.code, 9).pack(fill="x", pady=(4, 0))
         elif u.state == "ready" and self._upd_wait:
             self._para(f, "노래가 끝나면 다시 켤게요.", 10, fg=pal.FG).pack(fill="x", pady=(6, 0))
         elif u.state == "new":
@@ -2968,12 +2989,20 @@ class App(GraphDraw):
             self._chk_on = True
 
     # 영점 숫자를 게임의 판정 타이밍에 넣는 실수를 막는 말 (판정·영점, 튜토리얼, 도움말이 같이 씀)
-    ZERO_ONLY = "영점은 게임 설정과 관계없는 디맥냥이 전용 값이에요. 게임에 넣지 마세요."
-    ZERO_HELP = ("# 영점은 게임 설정과 관계없는 디맥냥이 전용 값이에요. 게임에 넣지 마세요.\n\n"
+    ZERO_NOT, ZERO_ONLY = "영점은 디맥 인게임 판정이 아니에요!", "디맥냥이 눈금만 맞추는 숫자예요. 게임 설정에는 절대 넣지 마세요."
+
+    def _zero_ban(self, p):
+        """영점은 게임 판정이 아니라는 노란 띠 (영점을 보여 주는 화면마다 맨 위에)"""
+        b = tk.Frame(p, bg=pal.OKC, padx=14, pady=8)
+        self._para(b, self.ZERO_NOT, 15, fg=pal.INK, bold=True).pack(fill="x")
+        self._para(b, self.ZERO_ONLY, 11, fg=pal.INK, bold=True).pack(fill="x")
+        return b
+
+    ZERO_HELP = ("# 영점은 디맥 인게임 판정이 아니에요! 디맥냥이 눈금만 맞추는 숫자예요. 게임 설정에는 절대 넣지 마세요.\n\n"
                  "영점 = 디제이맥스와 디맥냥이 사이의 오차를 맞추는 값이에요. 게임에는 없는 값이고, "
                  "게임의 [판정 타이밍] 설정과는 달라요 (판정 타이밍은 게임 설정 화면 값을 그대로 넣어요).\n\n"
                  "[영점 조절하기]를 누르고 치면, 곡이 끝나 결과 화면이 나올 때마다 추천이 갱신돼요. "
-                 "맞는 범위가 ±2 ms 안으로 좁아지면 끝이에요. 영점은 [보정 적용]을 눌러야만 바뀌어요.\n\n"
+                 "맞는 범위가 ±1.5 ms 안으로 좁아지면 끝이에요. 영점은 [보정 적용]이나 튜토리얼의 [다음]을 눌러야만 바뀌어요.\n\n"
                  "한 노트로 방향 보기 (디맥냥이를 게임에 맞춰요)\n"
                  "· 게임 100%(PERFECT)인데 디맥냥이 +43 ms(FAST) → 디맥냥이가 빠르게 재는 것 → 영점 올리기(+)\n"
                  "· 게임 100%인데 디맥냥이 −43 ms(SLOW) → 느리게 재는 것 → 영점 내리기(−)\n"
@@ -2981,17 +3010,18 @@ class App(GraphDraw):
                  "주의: 비교 기준은 게임의 100% 범위(노멀 ±41.67 / 하드 ±20.83)예요. 디맥냥이의 FAST/SLOW는 "
                  "내가 정한 FAST/SLOW 범위 기준이라, 그 범위가 더 좁으면 게임 100%여도 FAST로 뜨는 게 정상이에요. "
                  "얼마나 바꿀지는 한 노트로는 몰라요 (위 예라면 적어도 +1.3 ms). 정확한 값은 [영점 조절하기]로.\n\n"
-                 "빨리 맞추려면: 게임 FAST/SLOW 가이드를 켜고 MX 10 이하 곡을 두 판 치세요. 한 판은 일부러 빠르게(FAST와 90%가 많이), "
-                 "한 판은 일부러 늦게(SLOW와 90%가 많이) 치면 돼요. 판정 종류와 판정 타이밍은 게임과 디맥냥이에 똑같이 넣어야 해요. "
+                 "빨리 맞추려면: 게임 FAST/SLOW 가이드를 켜고 두 판 치세요. 쉬운 곡(MX 10 이하)을 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치거나, "
+                 "어려운 곡을 결과가 70~80%쯤 나오게 두 판 개박살 내면 돼요. 판정 종류와 판정 타이밍은 게임과 디맥냥이에 똑같이 넣어야 해요. "
                  "맞추는 동안 친 판은 판정 타이밍 추천에 안 넣어요.\n\n"
                  "모니터·주사율·해상도·창 모드를 바꾸면 다시 맞춰 주세요. 배속이나 버튼, 키보드를 바꾼 것은 괜찮아요.")
 
-    ZRUN_HELP = ("MX 10 이하 곡으로 한 판은 빠르게, 한 판은 늦게\n\n"
+    ZRUN_HELP = ("둘 중 편한 쪽으로 두 판\n\n"
                  "1. 게임의 FAST/SLOW 가이드를 켜고, 판정 종류와 판정 타이밍이 디맥냥이와 같은지 봐 주세요.\n\n"
-                 "2. [영점 조절하기]를 누르고 한 판은 일부러 빠르게(FAST와 90%가 많이), 한 판은 일부러 늦게(SLOW와 90%가 많이) 쳐요. "
-                 "점수는 신경 쓰지 마세요.\n\n"
+                 "2. [영점 조절하기]를 누르고 둘 중 하나로 쳐요. 점수는 신경 쓰지 마세요.\n"
+                 "· 쉬운 곡 (MX 10 이하): 한 판은 일부러 빠르게, 한 판은 일부러 늦게 치기\n"
+                 "· 어려운 곡: 결과가 70~80%쯤 나오게 개박살 내기 두 판. 90% 이하가 많이 뜰수록 좋아요. 끝까지만 치면 돼요.\n\n"
                  "3. 추천이 나오면 [보정 적용]을 눌러요.\n\n"
-                 "# 영점은 게임 설정과 관계없는 디맥냥이 전용 값이에요. 게임에 넣지 마세요.")
+                 "# 영점은 디맥 인게임 판정이 아니에요! 디맥냥이 눈금만 맞추는 숫자예요. 게임 설정에는 절대 넣지 마세요.")
 
     ZERO_FAQ = (("두 판이면 얼마나 정확해요?", "사람과 PC를 바꿔 가며 흉내 내 보니, 빠른 판 하나와 늦은 판 하나면 100명 중 95명이 1.5ms 안으로 맞았어요. "
                  "키를 띄엄띄엄(60Hz) 받는 PC에서는 3ms 안이에요. 평소대로 한 판을 더 치면 두 판이 서로 맞는지까지 확인돼요."),
@@ -3106,7 +3136,7 @@ class App(GraphDraw):
             self.set_status(msg="영점 조절을 그만뒀어요 (지금 영점 %+.1f ms 그대로)" % float(self.cfg.get("calib_ms", 0.0)))
         else:
             self.ses.start_zero_run()
-            self.set_status(msg="영점 조절을 시작해요. 일부러 빠르게 한 판, 늦게 한 판 쳐 주세요. 곡이 끝날 때마다 추천이 떠요")
+            self.set_status(msg="영점 조절을 시작해요. 쉬운 곡을 빠르게 한 판, 늦게 한 판 치거나, 어려운 곡을 두 판 개박살 내 주세요. 곡이 끝날 때마다 추천이 떠요")
         self.ctrl.save_cfg()
         self.refresh()
 
@@ -3118,7 +3148,7 @@ class App(GraphDraw):
         if self.ses.zero_run_on():
             self.ses.stop_zero_run()
         self.ses.start_zero_run()
-        self.set_status(msg="영점 조절을 시작해요. 일부러 빠르게 한 판, 늦게 한 판 쳐 주세요. 곡이 끝날 때마다 추천이 떠요")
+        self.set_status(msg="영점 조절을 시작해요. 쉬운 곡을 빠르게 한 판, 늦게 한 판 치거나, 어려운 곡을 두 판 개박살 내 주세요. 곡이 끝날 때마다 추천이 떠요")
         self.ctrl.save_cfg()
         self.refresh()
         return True
@@ -3144,17 +3174,18 @@ class App(GraphDraw):
                 self._cfg(w, text="영점 조절 그만두기" if on else "영점 조절하기")
         except Exception:
             pass
-        if not on:
+        z = self.ses.zero_run_state() if on else {}
+        rest = on and self.ses.zero_resting()
+        if not on or rest and not z.get("done"):          # 조용히 모으는 중: 좁혀지면 그때 알림
             if self._zbar_on:
                 self.zbar.pack_forget()
                 self._zbar_on = False
             return
-        z = self.ses.zero_run_state()
         ok = bool(z.get("done") and z.get("inside"))
-        self._cfg(self.lbl_zbar, text=("영점 %+.1f이 잘 맞아요 (%d판, 맞는 범위 %+.1f ±%.1f). [끝내기]를 누르면 돼요" % (
+        self._cfg(self.lbl_zbar, text=self.ses.zero_note(z) if rest else ("영점 추천이 끝났어요. 영점 %+.1f이 잘 맞아요 (%d판, 맞는 범위 %+.1f ±%.1f). [끝내기]를 누르면 돼요" % (
             z["cur"], z["n"], z["best"], z["half"])) if ok else self.ses.zero_run_text(z))
         self._cfg(self._zstop_btn, text="끝내기" if ok else "그만두기")
-        can = "best" in z and not z.get("amb") and not z.get("at_end") and not z.get("inside")      # 적용할 추천이 있을 때만 [보정 적용]
+        can = "best" in z and not z.get("amb") and not z.get("at_end") and (abs(z["cur"] - z["best"]) >= 0.05 if rest else not z.get("inside"))      # 적용할 추천이 있을 때만 [보정 적용]
         for bt, show in ((self._zapply_btn, can), (self._zagain_btn, bool(z.get("n")))):      # 추천을 넣지 않고도 다시 잴 수 있게
             if show != bool(bt.winfo_manager()):
                 bt.pack(side="left", padx=2, before=self._zagain_btn if bt is self._zapply_btn and self._zagain_btn.winfo_manager() else self._zstop_btn) if show else bt.pack_forget()
@@ -3739,7 +3770,8 @@ class App(GraphDraw):
         """위쪽 상태 한 줄(점 색 + 짧은 글)과 아래쪽 알림 글"""
         st, warn = self.status, ""
         if 0 < st["fps"] < min(55, 0.7 * (self.cfg.get("cap_rate") or 144)):
-            warn = "화면 캡처가 느려요 (초당 %.0f장)" % st["fps"]
+            if self.ses.playing():          # 메뉴·멈춤처럼 화면이 안 바뀌면 장수가 적은 게 정상이라, 치는 중에만 알림
+                warn = "화면 캡처가 느려요 (초당 %.0f장)" % st["fps"]
         else:
             # 캡처 스레드가 시각을 따로 찍으므로 분석이 느려도 시각은 정확. 게임이 화면 주사율보다 빠르게 그리면 건너뛰는 건 정상.
             # 실제로 분석한 프레임이 초당 90개(60·75Hz 화면이면 그 85%) 아래로 떨어질 때만 알림
@@ -4210,7 +4242,7 @@ class GameCalibDialog:
             return
         app.ses.log_zero(app.cfg.get("calib_ms", 0.0), z["best"], "영점 보정 창 %d곡 (±%.1f)" % (
             z.get("n", 0), (z["hi"] - z["lo"]) / 2.0), m)
-        if (z["hi"] - z["lo"]) / 2.0 <= app.ses.ZERO_DONE_HALF:
+        if (z["hi"] - z["lo"]) / 2.0 <= app.ses.ZERO_OK_HALF:
             app.ses.mark_zero_ok(m)
         self._set(z["best"])
         self._show("[%s] 영점 보정 %+.1f ms 적용" % (src, z["best"]))
