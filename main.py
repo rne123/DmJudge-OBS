@@ -835,6 +835,8 @@ def main():
                         app._paint_mode()
                         app.set_status(msg=("자동 판별: %s" % md) if cfg.get("auto_mode") else
                                        "%s로 골라져 있는데 %s 노트가 내려와서 %s로 바꿔 분석해요" % (old, md, md))
+                elif m[0] == "cut":                # 판정선이 사라진 뒤에 노트로 읽은 대기 화면 그림을 뺌
+                    ses.on_cut(m[1])
                 elif m[0] == "songend":
                     ses.on_songend(m[1])          # 기록만 (곡 끝 처리는 결과 화면을 읽었을 때만)
                 elif m[0] == "songstart":

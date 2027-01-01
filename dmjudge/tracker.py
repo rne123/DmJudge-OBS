@@ -1667,6 +1667,11 @@ class JudgeLineWatch:
             return False
         return t - (self.t0 if self.shown is None else self.shown) > 1200.0
 
+    def lost(self, t):
+        """곡 중인데 믿을 수 있는 판정선이 안 보인 지 몇 ms인가 (모르면 0). 롱노트·이펙트에 가려도 길어질 수 있으므로
+        이것만으로 곡 끝을 정하지 않고, 결과 화면을 확인하러 갈지만 정한다"""
+        return max(0.0, t - self.shown) if self.playing and self.shown is not None and self.shape_ok() else 0.0
+
     def reopen(self):
         """'곡 끝' 상태를 바깥에서 푼다: 버려진 확실한 도달이 그 레인 키 입력과 박자 맞게 겹침 = 곡을 치고 있음
         (기억한 판정선 모양이 새 곡 화면과 안 맞아 곡 시작을 못 잡던 문제). 판정선 모양은 다음 도달 때 새로 기억"""

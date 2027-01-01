@@ -122,7 +122,7 @@ def _f(x):
 def collect(raw, start, end, lanes, live=False, low=None):
     """진단 기록(세션 raw 튜플 또는 _raw.csv 행)에서 [start, end] 구간의 노트 도달·키·변속을 꺼낸다.
     live=True면 끝에서부터 거꾸로 보다가 구간보다 충분히 앞이면 멈춘다 (40만 줄 전체를 보지 않게)."""
-    arrs, keys, vch = [], [], []
+    arrs, keys, vch, cuts = [], [], [], []
     lo, hi = start - 2000.0, end + 2000.0
     it = reversed(raw) if live else raw
     for r in it:
@@ -150,8 +150,14 @@ def collect(raw, start, end, lanes, live=False, low=None):
                 t = _f(r[3])
                 if lo <= t <= hi and int(_f(r[2])) == lanes:
                     vch.append(t)
+            elif k == "cut":                 # 이때부터 이 줄까지의 '노트'는 대기 화면 그림 (session.on_cut)
+                cuts.append((_f(r[2]), _f(r[0])))
         except (ValueError, IndexError, TypeError):
             continue
+    for a, b in cuts:
+        arrs = [x for x in arrs if not a < x[0] <= b]
+        if low is not None:
+            low[:] = [x for x in low if not a < x[0] <= b]
     arrs.sort()
     keys.sort()
     vch.sort()

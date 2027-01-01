@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.3-ffd166" alt="version 1.0.3">
+  <img src="https://img.shields.io/badge/version-1.0.4-ffd166" alt="version 1.0.4">
   <img src="https://img.shields.io/badge/Windows-10_·_11-3ab7ff" alt="Windows 10 · 11">
   <img src="https://img.shields.io/badge/buttons-4B_·_5B_·_6B_·_8B-6fcf7f" alt="buttons 4B · 5B · 6B · 8B">
   <img src="https://img.shields.io/badge/language-KO_·_EN_·_JA_·_ZH-b388ff" alt="language KO · EN · JA · ZH">
@@ -489,6 +489,10 @@
 </details>
 
 ## 업데이트 내역
+
+### v1.0.4
+- **가짜 판정**: 래더·버서스에서 곡이 끝난 뒤, 대기 화면의 움직이는 그림을 노트로 읽어 치지 않은 판정이 기록에 섞이던 것을 고쳤어요. 곡이 끝난 것도 더 빨리 알아채요.
+- 곡이 끝난 줄 모르던 문제([#3](https://github.com/rne123/DmJudge/pull/3))는 [C2RUS](https://github.com/C2RUS) 님이 알려 주셨어요. 고맙습니다!
 
 ### v1.0.3
 - **영점 맞추기**: 두 가지 중 편한 쪽으로 두 판 치면 돼요. 쉬운 곡을 한 판은 빠르게, 한 판은 늦게 치거나, 어려운 곡을 결과가 70~80%쯤 나오게 두 판 쳐요. 튜토리얼에서는 맞는 범위가 ±3 안이면 초록색이 되고 바로 **[다음]** 으로 갈 수 있어요. 그 뒤에 친 판도 계속 모아서, 더 정확해지면 알려 줘요.

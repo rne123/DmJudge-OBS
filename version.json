@@ -1,18 +1,27 @@
 {
- "version": "1.0.3",
+ "version": "1.0.4",
  "notes": [
   "업데이트가 안 되면 [깃허브로 가기]에서 받아, 디맥냥이를 끄고 쓰던 폴더에 덮어쓰세요. 설정과 기록은 남아요.",
-  "영점 맞추기: 쉬운 곡을 빠르게 한 판·늦게 한 판, 또는 어려운 곡을 70~80%쯤 나오게 두 판 치면 돼요.",
-  "튜토리얼: 영점이 ±3 안이면 바로 [다음]으로 갈 수 있어요. 더 정확해지면 알려 줘요.",
-  "영점이 디맥 인게임 판정이 아니라는 것을 크게 적었어요. 게임 설정에 넣지 마세요.",
-  "업데이트와 의견 보내기가 막히는 PC에서 다른 방법으로 한 번 더 하고, 안 되면 까닭을 보여 줘요.",
-  "초당 캡처: 횟수를 더 정확히 지켜요. 노트를 많이 놓치던 18은 없애고 36으로 바꿨어요."
+  "래더·버서스: 곡이 끝난 뒤 대기 화면의 그림을 노트로 읽어, 치지 않은 판정이 기록에 섞이던 것을 고쳤어요.",
+  "곡이 끝난 것을 더 빨리 알아채요."
  ],
  "log": [
   {
-   "v": "1.0.3",
+   "v": "1.0.4",
    "ko": [
     "업데이트가 안 되면 [깃허브로 가기]에서 받아, 디맥냥이를 끄고 쓰던 폴더에 덮어쓰세요. 설정과 기록은 남아요.",
+    "래더·버서스: 곡이 끝난 뒤 대기 화면의 그림을 노트로 읽어, 치지 않은 판정이 기록에 섞이던 것을 고쳤어요.",
+    "곡이 끝난 것을 더 빨리 알아채요."
+   ],
+   "en": [
+    "If the update fails, download it from GitHub, close DmJudge, and copy the files over your existing folder. Your settings and records stay.",
+    "Ladder/Versus: fixed moving pictures on the waiting screen being read as notes after a song, which added false judgements to your record.",
+    "The end of a song is now detected sooner."
+   ]
+  },
+  {
+   "v": "1.0.3",
+   "ko": [
     "영점 맞추기: 쉬운 곡을 빠르게 한 판·늦게 한 판, 또는 어려운 곡을 70~80%쯤 나오게 두 판 치면 돼요.",
     "튜토리얼: 영점이 ±3 안이면 바로 [다음]으로 갈 수 있어요. 더 정확해지면 알려 줘요.",
     "영점이 디맥 인게임 판정이 아니라는 것을 크게 적었어요. 게임 설정에 넣지 마세요.",
@@ -20,7 +29,6 @@
     "초당 캡처: 횟수를 더 정확히 지켜요. 노트를 많이 놓치던 18은 없애고 36으로 바꿨어요."
    ],
    "en": [
-    "If the update fails, download it from GitHub, close DmJudge, and copy the files over your existing folder. Your settings and records stay.",
     "Sync: play an easy song once early and once late, or two hard songs ending around 70-80%.",
     "Tutorial: once the sync is within ±3 you can press [Next] right away.",
     "The sync offset is NOT the in-game judgement. Never enter it in the game's settings.",
@@ -206,15 +214,15 @@
    ]
   }
  ],
- "bytes": 966123,
+ "bytes": 967239,
  "files": {
   "COACH.md": "52a8a48add08258c2e14789918c68727f828339e1baef237dbaf65b60ed76a1f",
   "INSTALL.bat": "a1196986c5a6a39bfdd47aefc798172f759f0ffcd3cfc1c1bcd8b75c5f240b6a",
   "LICENSE": "1dc4079bd1829793a637fd0c2defd96cc651f8318813fabc8dbf32d63c9c0600",
-  "MANUAL.txt": "7927e87f118a9f3c2299724353e1c7a853b5ea0e0182d3f959e73fc61a8ea4d9",
+  "MANUAL.txt": "877ce7f96c9a9de37441590a9bcd3de4af5ab81a50cdc0878670b88218540b5f",
   "README.en.md": "499c234266f5a816beb345120bc45a77c160b46b5e4c44fd5d2482e6cf352e88",
   "README.ja.md": "a5178c397007b582bc2533b7864711c4ea310dd4e9d773a8e756fa8182683ae6",
-  "README.md": "4a0b73fa2eec7e1111ab065cee75d64925c689b99c9a83f28ef272366a5ca11c",
+  "README.md": "5930755bac3b062b5d4bfd9494ddd47fa2a55b3edbbb10493db62e755abcaeae",
   "README.zh-CN.md": "6794cf8e2dbf1f9e206459a210d6cb57f4d71f46d7721357ad5d3a5933b280d0",
   "README.zh-TW.md": "9251623c9d66db9dd1176f2aefd758bb30fbbd8bbae257530cd98700c1b354ed",
   "START.bat": "ac03ee6295be138bcc65df5da64e41265a0de796557d943b25daa8ab67cdefc7",
@@ -223,9 +231,9 @@
   "dmjudge/autocenter.py": "d4fcae850ce16489023398b0b502be5d15a6a7961c62fc4d2ee494418eca2b81",
   "dmjudge/autoset.py": "44818cc2b35b77b5836b36ad8d56a746485157392f25bad7410d182dc4ec0247",
   "dmjudge/calibrate.py": "6b1b1e3bb6d51ee3de14f9c659e0bdd7ec8c366bcb4047809f72dbf526cf559a",
-  "dmjudge/capture.py": "2ba703fdc53a9b8301311eb1ad3c78e94473178c2a0bea7caa7d7f84ccb56e82",
+  "dmjudge/capture.py": "c2874e247a736863dc8e49137c7fe4f6ed43f77b29abab9f118c3f52f0781812",
   "dmjudge/chartpack.json": "26bd26e362b8e48da789694b412d6a5c70958e141d5bddf650b1521269bb09b7",
-  "dmjudge/coach.py": "c57b9711fd33fc5e6544c0079e642039650838d517185ad1029e61e00e7759a5",
+  "dmjudge/coach.py": "1f21b1f16bc5cdcf5a6e9ba6e438878608727b8e932bff6db9d9978bb5fcf9ce",
   "dmjudge/coach_habit.py": "52ccfb5703e28228f38002c681dbb6b579218735270bf6ccfed1b3011941886d",
   "dmjudge/coach_lang.py": "751b05ca824186131d60def2d624ab3f74ff8d6a71813709fbc790265143976e",
   "dmjudge/coach_text.py": "7c0c11fc030c48e20d12bfe8d88b4a6773e4101687ff875220e43baedd084be9",
@@ -250,17 +258,17 @@
   "dmjudge/record.py": "c4635a3392070cb5e9f895fb0e0dcbfa0247dcb3315e8c4906eefad4224051ae",
   "dmjudge/replay.py": "0cc796a6d57c65114c1f5e34f00d5ac4d3a8d5d21384b852378f1cebb1464bdc",
   "dmjudge/result_ocr.py": "d810b67d5805164b8330a7d619d782bccbc3254161d0e6d187175bf4ac3b309a",
-  "dmjudge/session.py": "5aab94280a60a4db704596a94008ecc9585659511d41968dd360a26d7687c2b9",
+  "dmjudge/session.py": "44802c65208c789a8a329d3b4214c43279f300ada232544fbd1c777e69adb2a5",
   "dmjudge/similar.py": "9fbda3775fc33f732d186440d37ee900ecbaf66f516ea4b14a811a9d157092ae",
   "dmjudge/songdb.json": "6e39229f0453f7e1daf16585e3914ed199afafb1a26f5517c3c6852ee9302992",
   "dmjudge/songs.py": "006f70222fc93a68118cd5067ac3e8cbbd2c00485695a17911ca24dff2927e4f",
-  "dmjudge/tracker.py": "a76df171d6119eeb02fae2239bcf8995cc89e13c7ce6feda34545e9f6e61656e",
+  "dmjudge/tracker.py": "6c8c7d17ba0bad1d0d81dd4db1aa0ae58b3e963eb8e1ce4ee36410f6ec8decc9",
   "dmjudge/tutorial.py": "afd5a7f106c4fcf6cb0f014221b0b0efc71ce38ebb258f5b814b70dbd17a6eb9",
   "dmjudge/ui.py": "c0e1d45804f74d47e0e23ad3f1addec858a94e24689e890184531e1307330c83",
-  "dmjudge/update.py": "04cafd28dfa9d72fc645bf041c997c5785e344399b98a80d20812f085063c4e2",
+  "dmjudge/update.py": "988c6d22e2a423e0db945c57ab1db1276151cfe75bd3d12d8477eec545f60069",
   "dmjudge/wincap.py": "e242788ba9c10e10c133acde5a87a13acc245040c418beb8f3ae001201c6bde9",
   "install.ps1": "971eb414aed0cfe54d407e97146d219622a94d580cb025266b2116e250baebcf",
-  "main.py": "bf9af95b23c5d3081524e2eae595a4fb2c49c2866060778381d3c8dc2eb9fc5e",
+  "main.py": "47c53f6e49705002b1bab59891df06a84de3f227102863e70f2629e339b3fef5",
   "requirements.txt": "f2813a1d9487512cd986123bea9998b15caf41725754df1916eb6c552eba3182",
   "run_dev.bat": "bbb5ce4f290a76f09b9344418950af061a44698df99a7e8c8e105d0817f7afaf"
  }

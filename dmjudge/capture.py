@@ -554,7 +554,9 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     # 곡 끝 → 결과 화면 숫자 읽기: 노트(확실한 도달)가 100개 넘게 나온 뒤 1.5초 넘게 끊기면 0.4초마다 전체 화면 확인
     from .gamewin import game_box, game_in_front, mine_over_game
     from .result_ocr import read_button, read as read_result, read_mission, read_open, read_center, read_ladder, read_judge_badge, to_1080
-    rs = {"n": 0, "last": None, "next": 0.0, "prev": None, "jtry": 0, "jwait": False, "cover": None,
+    QUIET_MS = 4000.0            # 노트나 판정선이 이만큼 안 보이면 결과 화면인지 확인
+    NO_GHOST = (None, 0)
+    rs = {"ghost": NO_GHOST, "n": 0, "last": None, "next": 0.0, "prev": None, "jtry": 0, "jwait": False, "cover": None,
           "m100": None, "told": False, "g": 0, "r": 0, "vals": None, "tdue": None, "tn": 0,
           "mid": None, "midp": None, "mids": 0.0, "lad": None, "btn": None,
           "w0": None, "w": 0.0, "wg": 0.0, "saw": False, "blind": False, "said": False, "box": None, "away": 0.0, "hid": False, "end": False,
@@ -758,14 +760,19 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     def done(kind, vals, full, opened, now, cover, late=False):
         """결과 확정 → 본체에 알림. late: 다음 곡이 이미 시작됨 (판정선 상태는 건드리지 않음)"""
         drop_pics(False)
-        closed = False
+        closed, cut = False, None
         if not late:
+            # 결과 화면이 확인됐으므로 판정선이 사라진 뒤의 '노트'는 대기 화면의 그림 (게임 합계를 알면 빼는 쪽이 더 맞을 때만)
+            a_, k_ = rs["ghost"]
+            if a_ is not None and a_ == jwatch.shown and (kind != "result" or abs(rs["n"] - k_ - sum(vals)) < abs(rs["n"] - sum(vals))):
+                cut = a_
+                q.put(("cut", cut))
             closed = jwatch.close()
             shape = jwatch.keep()
             if shape is not None:
                 q.put(("jline", pack_shape(cfg, shape)))
         if closed:                              # 판정선으로 곡 끝을 못 알아챈 판
-            q.put(("songend", now))
+            q.put(("songend", now if cut is None else cut))
             new_song()
         button, rs["btn"] = rs["btn"] if kind == "result" else None, None
         q.put((kind, vals, now, full if rec["on"] else None, opened, cover, button))
@@ -777,6 +784,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         rs["n"], rs["prev"], rs["jtry"] = 0, None, 0
         rs["m100"], rs["told"] = None, False
         rs["mid"] = rs["midp"] = None
+        rs["ghost"] = NO_GHOST
 
     def use_mid(now, late=False):
         """왼쪽 표를 읽기 전에 결과 화면을 넘김 → 가운데에서 두 번 같게 읽어 둔 세 숫자로 확정"""
@@ -788,14 +796,18 @@ def _run(q, stop_evt, cfg, cmd_q=None):
 
     def check_result():
         now = time.perf_counter() * 1000.0
-        if rs["n"] < 100 or rs["last"] is None or now - rs["last"] < (1500.0 if jwatch.ended else 4000.0):
+        if rs["n"] < 100 or rs["last"] is None:
+            return
+        quiet = now - rs["last"] >= (1500.0 if jwatch.ended else QUIET_MS)
+        # 대기 화면의 움직이는 그림이 노트로 읽히면 노트가 안 끊긴다 → 판정선이 그만큼 안 보여도 결과 화면을 확인 (2027-01-02 버서스: 곡 끝을 25초 늦게 앎)
+        if not quiet and jwatch.lost(now) < QUIET_MS:
             return                                # 치는 중 잠깐 쉬는 곳에서는 전체 화면을 찍지 않는다 (찍는 동안 노트 시각이 밀림)
         if rs["mid"] is not None and now - rs["mids"] > 1500.0:
             use_mid(now)
             return
-        if rs["w0"] is None:
+        if rs["w0"] is None and quiet:
             rs["w0"] = rs["w"] = now
-        if jwatch.ended and not rs["said"] and now - rs["w0"] > 20000.0:      # 20초를 지켜봐도 결과 화면이 없음: 중간에 나간 판
+        if jwatch.ended and quiet and not rs["said"] and now - rs["w0"] > 20000.0:      # 20초를 지켜봐도 결과 화면이 없음: 중간에 나간 판
             rs["said"] = True
             no_result(now)
         if now - rs["last"] - rs["away"] > 120000.0:          # 2분 넘게 결과 화면을 못 찾으면 포기 (게임 화면을 볼 수 없던 시간은 빼고)
@@ -985,6 +997,9 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                 if conf >= 1:
                     got, got_t = True, t
                     rs["n"] += 1
+                    if jwatch.lost(t) > 0.0:         # 판정선이 안 보이는 동안의 노트: (마지막으로 보인 때, 몇 개)
+                        g0 = rs["ghost"]
+                        rs["ghost"] = (jwatch.shown, g0[1] + 1 if g0[0] == jwatch.shown else 1)
                     if det["sent"] is None and det["n"] >= 0:
                         det["n"] += 1
                         if det["n"] >= 40:       # 노트가 이만큼 지나도록 버튼을 확인 못 함: 짐작인 채로 조용히 넘어가지 않고 알림

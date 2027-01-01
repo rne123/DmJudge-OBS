@@ -1284,6 +1284,19 @@ class Session:
         self._earlies = (getattr(self, "_earlies", []) + [j_[3] for j_ in jobs])[-6:]
         return True
 
+    def on_cut(self, t):
+        """t 뒤의 '노트'는 대기 화면의 움직이는 그림이었음 (판정선이 t에 사라졌고 결과 화면을 확인함): 판정과 노트 수에서 뺀다"""
+        self.log("cut", round(t, 2))
+        self.past = [h for h in self.past if h[0] <= t]
+        self.arr_log = [x for x in self.arr_log if x[0] <= t]
+        self.instant = {k: v for k, v in self.instant.items() if v[0] <= t}
+        for mt in self.matchers.values():
+            mt.hits = [h for h in mt.hits if h[0] <= t]
+            for ch, a in mt.arrivals.items():
+                a[:] = [x for x in a if x[0] <= t]
+        self._hit_idx = {m: min(i, len(self.matchers[m].hits)) if m in self.matchers else i for m, i in self._hit_idx.items()}
+        self._i68 = {m: (x[0], min(x[1], len(x[0].hits))) for m, x in self._i68.items()}
+
     def on_songend(self, t):
         """기어의 판정선이 사라짐: 기록만 남긴다. 곡 끝 처리(그래프 전환·오답노트)는 결과 화면을 읽었을 때만 한다.
         (8B 사이드 롱노트가 기어를 덮는 곳 등에서 곡 중간에 판정선이 안 보여 '곡 끝'으로 잡히던 문제)"""
@@ -3333,6 +3346,11 @@ def replay_raw(path):
                 pass
         elif k == "wipe":
             wipes.append(float(r[2]))
+        elif k == "cut":                          # 대기 화면 그림을 노트로 읽은 것 (on_cut)
+            c_ = float(r[2])
+            ses.on_cut(c_)
+            for L_ in (arr_all, arr_full, arr_low):
+                L_[:] = [x for x in L_ if (x if L_ is arr_all else x[0]) <= c_]
         elif k == "result":
             res_rows.append((t, [int(x) for x in r[2:14]]))
         elif k in ("songstart", "reopen"):        # 곡 시작 지점 (재시작으로 여러 판이 묶였을 때 자르는 데 씀)
